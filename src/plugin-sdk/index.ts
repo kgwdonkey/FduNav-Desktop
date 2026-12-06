@@ -81,6 +81,17 @@ export interface PluginClient extends PluginAccess {
 
         keys(): Promise<string[]>
     }
+    secrets: {
+        get(key: string): Promise<string | null>
+
+        set(key: string, value: string): Promise<void>
+
+        delete(key: string): Promise<void>
+
+        clear(): Promise<void>
+
+        keys(): Promise<string[]>
+    }
 
     ready(): void
 
@@ -201,6 +212,13 @@ export function connectPlugin(options: {
                     delete: key => connection.request('storage', ['delete', key]) as Promise<void>,
                     clear: () => connection.request('storage', ['clear']) as Promise<void>,
                     keys: () => connection.request('storage', ['keys']) as Promise<string[]>
+                },
+                secrets: {
+                    get: key => connection.request('secrets', ['get', key]) as Promise<string | null>,
+                    set: (key, value) => connection.request('secrets', ['set', {key, value}]) as Promise<void>,
+                    delete: key => connection.request('secrets', ['delete', key]) as Promise<void>,
+                    clear: () => connection.request('secrets', ['clear']) as Promise<void>,
+                    keys: () => connection.request('secrets', ['keys']) as Promise<string[]>
                 }
             }
             resolve(client)

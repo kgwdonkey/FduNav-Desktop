@@ -15,6 +15,7 @@ import {MailboxPage} from './MailboxPage'
 import {NotificationSettingsPanel} from './NotificationSettingsPanel'
 import {SummaryQueuePanel} from './SummaryQueuePanel'
 import {AboutPanel} from './AboutPanel'
+import {DailyReportPage, DailySettingsPanel} from './DailyReportPage'
 import {DashboardPage} from './DashboardPage'
 import {ChatPage} from './ChatPage'
 import {PluginFrame} from './plugins/PluginFrame'
@@ -39,6 +40,7 @@ import './styles/app.css'
 
 const tabs = [
     {id: 'general', label: '通用', icon: 'settings'},
+    {id: 'daily', label: '日报', icon: 'book'},
     {id: 'notifications', label: '通知', icon: 'notices'},
     {id: 'account', label: '账号', icon: 'user'},
     {id: 'messages', label: '消息偏好', icon: 'tag'},
@@ -54,6 +56,7 @@ type Tab = typeof tabs[number]['id']
 type RailItem = { label: string; icon: ComponentProps<typeof Icon>['name'] }
 
 const railItems: Record<SidebarItemId, RailItem> = {
+    daily: {label: '日报', icon: 'book'},
     dashboard: {label: '仪表盘', icon: 'dashboard'},
     notices: {label: '通知', icon: 'notices'},
     chat: {label: '聊天', icon: 'chat'},
@@ -214,8 +217,9 @@ export default function App({runtime, openPlugins = false, pluginTab = 'local', 
     }
 
     function view(id: PluginView, content: ReactNode, state: PluginViewState = {}, active = true) {
+        if (!active) return null
         const spec = runtime.views.get(id)
-        if (!spec || !active) return content
+        if (!spec) return content
         return <PluginFrame key={id} runtime={runtime} spec={spec} state={{setup, ...state}}
                             onNavigate={navigatePlugin} fallback={content} keepFallback={id === 'settings.messages'}/>
     }
@@ -300,6 +304,9 @@ export default function App({runtime, openPlugins = false, pluginTab = 'local', 
                                 </div>
                                 <section className="settings-panel" role="tabpanel" id={`settings-panel-${tab}`}
                                          aria-labelledby={`settings-tab-${tab}`} tabIndex={0}>
+                                    <div className="plugin-settings-content"
+                                         hidden={tab !== 'daily'}>{tab === 'daily' && showSettings &&
+                                        view('settings.daily', <DailySettingsPanel key={account?.username}/>)}</div>
                                     {tab === 'general' && showSettings && view('settings.general', <GeneralPanel/>)}
                                     {tab === 'notifications' && showSettings && view('settings.notifications',
                                         <NotificationSettingsPanel/>)}
@@ -308,9 +315,11 @@ export default function App({runtime, openPlugins = false, pluginTab = 'local', 
                                     {tab === 'about' && view('settings.about', <AboutPanel/>, {}, showSettings)}
                                     {tab === 'plugins' && showSettings &&
                                         <PluginPanel startupError={pluginStartupError} initialTab={pluginTab}/>}
-                                    {view('settings.mail', <MailPanel key={account?.username}
-                                                                      active={showSettings && tab === 'mail'}
-                                                                      campusUsername={account?.username ?? undefined}/>, {}, showSettings && tab === 'mail')}
+                                    <div className="plugin-settings-content"
+                                         hidden={tab !== 'mail'}>{tab === 'mail' && showSettings &&
+                                        view('settings.mail', <MailPanel key={account?.username}
+                                                                         active={showSettings && tab === 'mail'}
+                                                                         campusUsername={account?.username ?? undefined}/>, {}, true)}</div>
                                     <div className="plugin-settings-content"
                                          hidden={tab !== 'messages'}>{view('settings.messages', <MessagePreferencesPanel
                                         key={account?.status === 'signed-in' ? account.username : 'signed-out'}
@@ -331,6 +340,12 @@ export default function App({runtime, openPlugins = false, pluginTab = 'local', 
                                 </section>
                             </div>
                         </div>
+                        {!showSettings && page === 'daily' && canShowPage && view('page.daily',
+                            <DailyReportPage key={account?.username}
+                                             onMail={item => {
+                                                 setMailToOpen(item);
+                                                 openPage('mail')
+                                             }}/>)}
                         {showDashboardPage && canShowPage && view('page.dashboard',
                             <DashboardPage key={`${account?.username}-${preferences?.educationLevel}`}
                                            onNavigate={openPage}

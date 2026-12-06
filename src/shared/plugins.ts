@@ -84,9 +84,9 @@ export const pluginOverrides = [
 ] as const satisfies readonly PluginOperation[]
 export type PluginOverride = typeof pluginOverrides[number]
 
-export const pluginBuiltinPages = ['dashboard', 'notices', 'chat', 'mail', 'calendar', 'todos'] as const
+export const pluginBuiltinPages = ['dashboard', 'daily', 'notices', 'chat', 'mail', 'calendar', 'todos'] as const
 export const pluginBuiltinSettings = [
-    'general', 'notifications', 'account', 'messages', 'sources', 'llm', 'research', 'mail', 'about'
+    'general', 'daily', 'notifications', 'account', 'messages', 'sources', 'llm', 'research', 'mail', 'about'
 ] as const
 export type BuiltinPage = typeof pluginBuiltinPages[number]
 export type BuiltinSetting = typeof pluginBuiltinSettings[number]
@@ -190,6 +190,18 @@ export interface PluginStorageBridge {
     get(pluginId: string, key: string): Promise<Result<unknown>>
 
     set(pluginId: string, key: string, value: unknown): Promise<Result<void>>
+
+    delete(pluginId: string, key: string): Promise<Result<void>>
+
+    clear(pluginId: string): Promise<Result<void>>
+
+    keys(pluginId: string): Promise<Result<string[]>>
+}
+
+export interface PluginSecretsBridge {
+    get(pluginId: string, key: string): Promise<Result<string | null>>
+
+    set(pluginId: string, key: string, value: string): Promise<Result<void>>
 
     delete(pluginId: string, key: string): Promise<Result<void>>
 

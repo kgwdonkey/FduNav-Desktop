@@ -9,9 +9,11 @@ import {isPluginId} from './plugin-manifest'
 import {downloadPluginArchive} from './plugin-download'
 import {PluginRegistry} from './plugin-registry'
 import {repositoryForArchive} from './plugin-readme'
+import {PluginSecrets} from './plugin-secrets'
 import {PluginStorage} from './plugin-storage'
 import {PluginStore} from './plugin-store'
 import {cancelTask, closeAllTasks, closePluginTasks, finishTask, getTask, listTasks, progressTask, reconcilePluginTasks, startTask, takeTask} from './plugin-tasks'
+import {secureStorage} from './secure-storage'
 
 import type {AccountService} from './accounts'
 import type {CampusAuthService} from './campus-auth'
@@ -89,6 +91,7 @@ export async function registerPluginHandlers(register: RegisterBusinessHandler, 
     const pendingReadmes = new WeakMap<WebContents, Set<string>>()
     const registry = new PluginRegistry(store)
     const storage = new PluginStorage(join(app.getPath('userData'), 'plugins', 'storage'))
+    const secrets = new PluginSecrets(join(app.getPath('userData'), 'plugins', 'secrets'), secureStorage)
     let safeMode = app.commandLine.hasSwitch('safe-mode')
     const renderer = !app.isPackaged && process.env.ELECTRON_RENDERER_URL
     const hostOrigin = renderer ? new URL(renderer).origin : 'file:'
@@ -313,6 +316,27 @@ export async function registerPluginHandlers(register: RegisterBusinessHandler, 
         await storage.clear(storageRequest(input).id)
     })
     handle('storage-keys', input => storage.keys(storageRequest(input).id))
+    const secretRequest = (input: unknown): Record<string, unknown> & { id: string; key: string } => {
+        const value = storageRequest(input)
+        if (typeof value.key !== 'string') throw new Error('插件密钥参数无效。')
+        return value as Record<string, unknown> & { id: string; key: string }
+    }
+    handle('secret-get', async input => {
+        const value = secretRequest(input)
+        return secrets.get(value.id, value.key)
+    })
+    handle('secret-set', async input => {
+        const value = secretRequest(input)
+        await secrets.set(value.id, value.key, value.value as string)
+    })
+    handle('secret-delete', async input => {
+        const value = secretRequest(input)
+        await secrets.delete(value.id, value.key)
+    })
+    handle('secret-clear', async input => {
+        await secrets.clear(storageRequest(input).id)
+    })
+    handle('secret-keys', input => secrets.keys(storageRequest(input).id))
     handle('cancel-install', () => {
         activeDownload?.abort()
         return null

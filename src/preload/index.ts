@@ -21,10 +21,27 @@ import type {ResearchAPI} from '../shared/research'
 import type {
     PluginDownloadProgress,
     PluginManagerAPI,
+    PluginSecretsBridge,
     PluginServices,
     PluginStorageBridge,
     WindowControlsAPI
 } from '../shared/plugins'
+
+const daily: import('../shared/daily-report').DailyAPI = {
+    view: date => ipcRenderer.invoke('daily:view', date),
+    onChanged: callback => {
+        const listener = () => callback()
+        ipcRenderer.on('daily:changed', listener)
+        return () => ipcRenderer.removeListener('daily:changed', listener)
+    },
+    settings: () => ipcRenderer.invoke('daily:settings'),
+    configure: value => ipcRenderer.invoke('daily:configure', value),
+    generate: () => ipcRenderer.invoke('daily:generate'),
+    cancel: () => ipcRenderer.invoke('daily:cancel'),
+    decide: input => ipcRenderer.invoke('daily:decide', input),
+    confirm: input => ipcRenderer.invoke('daily:confirm', input)
+}
+contextBridge.exposeInMainWorld('dailyReport', daily)
 
 const mail: MailAPI = {
     accounts: () => ipcRenderer.invoke('mail:accounts'),
@@ -164,6 +181,11 @@ const llm: LlmAPI = {
 }
 
 const research: ResearchAPI = {
+    posts: before => ipcRenderer.invoke('treehole:posts', before),
+    searchCandidates: (query, accurate, offset, endTime) =>
+        ipcRenderer.invoke('treehole:search-candidates', {query, accurate, offset, endTime}),
+    floors: (id, offset) => ipcRenderer.invoke('treehole:floors', {id, offset}),
+    image: url => ipcRenderer.invoke('treehole:image', url),
     get: () => ipcRenderer.invoke('research:get'),
     save: input => ipcRenderer.invoke('research:save', input),
     login: input => ipcRenderer.invoke('research:campus-login', input),
@@ -273,6 +295,15 @@ const pluginStorage: PluginStorageBridge = {
     keys: pluginId => ipcRenderer.invoke('plugins:storage-keys', {id: pluginId})
 }
 contextBridge.exposeInMainWorld('pluginStorage', pluginStorage)
+
+const pluginSecrets: PluginSecretsBridge = {
+    get: (pluginId, key) => ipcRenderer.invoke('plugins:secret-get', {id: pluginId, key}),
+    set: (pluginId, key, value) => ipcRenderer.invoke('plugins:secret-set', {id: pluginId, key, value}),
+    delete: (pluginId, key) => ipcRenderer.invoke('plugins:secret-delete', {id: pluginId, key}),
+    clear: pluginId => ipcRenderer.invoke('plugins:secret-clear', {id: pluginId}),
+    keys: pluginId => ipcRenderer.invoke('plugins:secret-keys', {id: pluginId})
+}
+contextBridge.exposeInMainWorld('pluginSecrets', pluginSecrets)
 
 const windowControls: WindowControlsAPI = {
     minimize: () => ipcRenderer.send('window:minimize'),
