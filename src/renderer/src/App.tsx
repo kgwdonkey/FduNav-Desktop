@@ -121,6 +121,10 @@ export default function App({runtime, openPlugins = false, pluginTab = 'local', 
         else if (needsPreferences) setTab(current => current === 'plugins' ? current : 'messages')
     }, [needsLogin, needsPreferences, account?.username])
 
+    useEffect(() => {
+        if (account?.status === 'signed-in') return window.messagePreferences?.onChanged(setPreferences)
+    }, [account?.status, account?.username])
+
     useEffect(() => runtime.onServiceChange(change => {
         if (change.type === 'account') {
             if (account?.username !== change.value.username || account?.status !== change.value.status) setPreferences(null)

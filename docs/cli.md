@@ -45,6 +45,18 @@
 | `calendar remove`     | `string`（日程 ID）  | `null`                                                             |
 | `calendar sync-exams` | —                    | `{added: number, updated: number, removed: number, total: number}` |
 
+## daily
+
+| 命令 | 参数 | 返回 |
+| --- | --- | --- |
+| `daily settings` | — | `DailySettings` |
+| `daily configure` | `{sources: string[]}` | `null` |
+| `daily view` | 可选日期字符串 `YYYY-MM-DD`。省略时读取当前实时视图 | `DailyView` |
+| `daily generate` | — | 完成时为 `null` |
+| `daily cancel` | — | `null` |
+| `daily decide` | `{ids: string[], state: "ignored" / "pending"}` | `null` |
+| `daily confirm` | `{ids: string[], kind: "event" / "todo", draft: CalendarEventInput / TodoInput}` | `null` |
+
 ## campus-card
 
 | 命令                       | 参数                        | 返回                                   |
@@ -233,6 +245,15 @@
 | `timetable open-replay`    | `string`（课程 ID）                        | `null`             |
 | `timetable set-start-date` | `string`（`YYYY-MM-DD`，第一周星期日）     | `Timetable`        |
 
+## treehole
+
+| 命令 | 参数 | 返回 |
+| --- | --- | --- |
+| `treehole posts` | 可选分页时间。省略或 `null` 读取首页 | 帖子列表 |
+| `treehole search-candidates` | `{query: string, accurate: boolean, offset: number, endTime?: number / null}` | 搜索结果 |
+| `treehole floors` | `{id: number, offset: number}` | 楼层列表 |
+| `treehole image` | HTTPS 图片地址字符串 | 图片 data URL |
+
 ## todos
 
 | 命令                   | 参数                          | 返回                                               |
@@ -390,6 +411,9 @@
 | `clearApiKey`          | `boolean`                | 是   | 清除已保存的密钥           |
 | `summaryPrompt`        | `string`                 | 是   | ≤8000 字符                 |
 | `chatPrompt`           | `string`                 | 是   | ≤8000 字符                 |
+| `dailyExtractPrompt`   | `string`                 | 是   | 日报提取提示词，1–8000 字符 |
+| `dailyGenerationPrompt` | `string`                 | 是   | 日报生成提示词，1–8000 字符 |
+| `dailyInstructions`    | `string`                 | 是   | 日报生成要求，最多 2000 字符，可为空 |
 | `connectionTestPrompt` | `string`                 | 是   | ≤8000 字符                 |
 | `toolDescriptions`     | `Record<string, string>` | 是   | 各工具提示词，≤2000 字符   |
 | `responseLimitMiB`     | `number`                 | 否   | 1–128，默认 64             |
