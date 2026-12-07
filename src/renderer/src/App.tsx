@@ -40,7 +40,7 @@ import './styles/app.css'
 
 const tabs = [
     {id: 'general', label: '通用', icon: 'settings'},
-    {id: 'daily', label: '日报', icon: 'book'},
+    {id: 'daily', label: '日报', icon: 'news'},
     {id: 'notifications', label: '通知', icon: 'notices'},
     {id: 'account', label: '账号', icon: 'user'},
     {id: 'messages', label: '消息偏好', icon: 'tag'},
@@ -56,7 +56,7 @@ type Tab = typeof tabs[number]['id']
 type RailItem = { label: string; icon: ComponentProps<typeof Icon>['name'] }
 
 const railItems: Record<SidebarItemId, RailItem> = {
-    daily: {label: '日报', icon: 'book'},
+    daily: {label: '日报', icon: 'news'},
     dashboard: {label: '仪表盘', icon: 'dashboard'},
     notices: {label: '通知', icon: 'notices'},
     chat: {label: '聊天', icon: 'chat'},
@@ -65,8 +65,12 @@ const railItems: Record<SidebarItemId, RailItem> = {
     todos: {label: '待办', icon: 'todo'},
 }
 
-export default function App({runtime, openPlugins = false, pluginTab = 'local', pluginStartupError}: {
-    runtime: PluginRuntime; openPlugins?: boolean; pluginTab?: 'local' | 'market'; pluginStartupError?: string
+export default function App({runtime, openPlugins = false, pluginTab = 'local', managerRequest, pluginStartupError}: {
+    runtime: PluginRuntime
+    openPlugins?: boolean
+    pluginTab?: 'local' | 'market'
+    managerRequest?: { tab: 'local' | 'market'; seq: number } | null
+    pluginStartupError?: string
 }) {
     const [settings, setSettings] = useState(openPlugins)
     const [page, setPage] = useState<BuiltinPage | `plugin.${string}`>('dashboard')
@@ -115,6 +119,12 @@ export default function App({runtime, openPlugins = false, pluginTab = 'local', 
             active = false
         }
     }, [])
+
+    useEffect(() => {
+        if (!managerRequest || managerRequest.seq === 0) return
+        setTab('plugins')
+        setSettings(true)
+    }, [managerRequest])
 
     useEffect(() => {
         if (needsLogin) setTab(current => current === 'plugins' ? current : 'account')
@@ -318,7 +328,8 @@ export default function App({runtime, openPlugins = false, pluginTab = 'local', 
                                                                                                  onChange={setAccount}/>, {}, showSettings)}
                                     {tab === 'about' && view('settings.about', <AboutPanel/>, {}, showSettings)}
                                     {tab === 'plugins' && showSettings &&
-                                        <PluginPanel startupError={pluginStartupError} initialTab={pluginTab}/>}
+                                        <PluginPanel startupError={pluginStartupError} initialTab={pluginTab}
+                                                     managerSequence={managerRequest?.seq}/>}
                                     <div className="plugin-settings-content"
                                          hidden={tab !== 'mail'}>{tab === 'mail' && showSettings &&
                                         view('settings.mail', <MailPanel key={account?.username}

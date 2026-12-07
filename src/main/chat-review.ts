@@ -144,7 +144,9 @@ export function buildReviewPayload(input: ReviewInput) {
         const targets = tool === 'read_web' || tool === 'read_campus_thread' || tool === 'read_course_reviews' ? reads.get(tool) : undefined
         if (!targets?.size) return completed.length ? [] : [tool]
         return [...targets].filter(target => {
-            if (tool === 'read_web') return !completed.some(action => (action.arguments as { sourceId?: string } | null)?.sourceId === target)
+            if (tool === 'read_web') return !completed.some(action => (action.arguments as {
+                sourceId?: string
+            } | null)?.sourceId === target)
             const group = tool === 'read_course_reviews'
             const source = input.sources.find(item => item.id === target)
             const id = /^[CD]/.test(target) ? (group ? source?.courseGroupId : source?.holeId) : target

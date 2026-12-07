@@ -1,6 +1,4 @@
 import type {TaskProgress, TaskSnapshot} from '../shared/plugin-tasks'
-export type {TaskSnapshot as PluginTaskSnapshot} from '../shared/plugin-tasks'
-
 import {
     pluginApiVersion,
     type PluginArguments,
@@ -17,6 +15,8 @@ import {
 } from '../shared/plugins'
 import {PluginConnection} from './connection'
 import type {PluginAccess} from '../shared/plugin-access'
+
+export type {TaskSnapshot as PluginTaskSnapshot} from '../shared/plugin-tasks'
 
 export type {PluginManifest, PluginViewState} from '../shared/plugins'
 
@@ -155,7 +155,7 @@ export function connectPlugin(options: {
 
             const windowAction = <T, >(action: string, ...args: unknown[]) => connection.request('window', [action, ...args]) as Promise<T>
             const access = <T, >(name: string, input: unknown) => connection.request('access', [name, input]) as Promise<T>
-            const taskAction = <T,>(action: string, input?: unknown) => connection.request('tasks', [action, input]) as Promise<T>
+            const taskAction = <T, >(action: string, input?: unknown) => connection.request('tasks', [action, input]) as Promise<T>
             const client: PluginClient = {
                 net: {
                     fetch: request => access('net.fetch', request),

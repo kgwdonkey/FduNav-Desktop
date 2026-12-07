@@ -169,10 +169,6 @@ export class PluginStore {
         return {name: item.manifest.name, markdown, repo: item.readme.repo}
     }
 
-    private readmePath(directory: string) {
-        return join(this.packagesPath, directory + '.readme.md')
-    }
-
     install(source: string, expectedId?: string, signal?: AbortSignal, document?: InstallReadme | null) {
         return this.change(async () => {
             await mkdir(this.packagesPath, {recursive: true})
@@ -286,6 +282,10 @@ export class PluginStore {
         const file = await realpath(join(root, path))
         if (!inside(resolvedRoot, file) || !(await lstat(file)).isFile()) return null
         return file
+    }
+
+    private readmePath(directory: string) {
+        return join(this.packagesPath, directory + '.readme.md')
     }
 
     private async readManifest(directory: string): Promise<PluginManifest> {

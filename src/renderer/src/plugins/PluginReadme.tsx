@@ -4,8 +4,9 @@ import remarkGfm from 'remark-gfm'
 import {type PluginReadme, pluginWebLink} from '../../../shared/plugins'
 import {Icon} from '../Icon'
 
-type OpenRequest = { id: string; installedOnly: boolean; unavailable?: (error?: string) => void }
-const OpenReadme = createContext<(id: string, unavailable: (error?: string) => void) => void>(() => {})
+type OpenRequest = { id: string; unavailable?: (error?: string) => void }
+const OpenReadme = createContext<(id: string, unavailable: (error?: string) => void) => void>(() => {
+})
 const InsideReadmeLink = createContext(false)
 
 function ReadmeDialog({document, close}: { document: PluginReadme; close: () => void }) {
@@ -18,6 +19,7 @@ function ReadmeDialog({document, close}: { document: PluginReadme; close: () => 
     }, [])
 
     const base = document.repo ? document.repo + '/blob/HEAD/README.md' : undefined
+
     function link(href: string | undefined, children: ReactNode) {
         const url = href && pluginWebLink(href, base)
         if (!url) return <>{children}</>
@@ -30,7 +32,10 @@ function ReadmeDialog({document, close}: { document: PluginReadme; close: () => 
     }
 
     return <dialog ref={ref} className="calendar-dialog plugin-readme-dialog" aria-labelledby="plugin-readme-title"
-                   onCancel={event => { event.preventDefault(); close() }}
+                   onCancel={event => {
+                       event.preventDefault();
+                       close()
+                   }}
                    onClick={event => {
                        if (event.target !== ref.current) return
                        const box = ref.current.getBoundingClientRect()
@@ -38,7 +43,8 @@ function ReadmeDialog({document, close}: { document: PluginReadme; close: () => 
                    }}>
         <div className="calendar-dialog-header">
             <strong id="plugin-readme-title">{document.name} · 文档</strong>
-            <button type="button" className="icon-button" aria-label="关闭文档" onClick={close}><Icon name="close"/></button>
+            <button type="button" className="icon-button" aria-label="关闭文档" onClick={close}><Icon name="close"/>
+            </button>
         </div>
         <div className="chat-markdown plugin-readme-body">
             {document.markdown.length > 512 * 1024 ? <pre>{document.markdown}</pre> :
@@ -53,14 +59,14 @@ function ReadmeDialog({document, close}: { document: PluginReadme; close: () => 
 }
 
 export function PluginReadmes({initialIds, children}: { initialIds: string[]; children: ReactNode }) {
-    const [queue, setQueue] = useState<OpenRequest[]>(() => initialIds.map(id => ({id, installedOnly: true})))
+    const [queue, setQueue] = useState<OpenRequest[]>(() => initialIds.map(id => ({id})))
     const [document, setDocument] = useState<PluginReadme | null>(null)
     const next = queue[0]
     useEffect(() => {
         const api = window.plugins
         if (!next || !api) return
         let active = true
-        void api.readme(next.id, next.installedOnly).then(result => {
+        void api.readme(next.id).then(result => {
             if (!active) return
             if (result.ok && result.data) setDocument(result.data)
             else {
@@ -73,11 +79,13 @@ export function PluginReadmes({initialIds, children}: { initialIds: string[]; ch
                 setQueue(items => items.slice(1))
             }
         })
-        return () => { active = false }
+        return () => {
+            active = false
+        }
     }, [next])
 
     return <OpenReadme.Provider value={(id, unavailable) => setQueue(items =>
-        items.some(item => item.id === id) ? items : [...items, {id, installedOnly: false, unavailable}])}>
+        items.some(item => item.id === id) ? items : [...items, {id, unavailable}])}>
         {children}
         {document && <ReadmeDialog document={document} close={() => {
             setDocument(null)
@@ -86,32 +94,14 @@ export function PluginReadmes({initialIds, children}: { initialIds: string[]; ch
     </OpenReadme.Provider>
 }
 
-export function MarketActions({id, installedReadme, busy, onError, children}: {
-    id: string; installedReadme: boolean; busy: boolean; onError: (message: string) => void; children: ReactNode
+export function PluginDocsButton({id, installedReadme, busy, onError}: {
+    id: string; installedReadme: boolean; busy: boolean; onError: (message: string) => void
 }) {
-    const ref = useRef<HTMLDivElement>(null)
     const open = useContext(OpenReadme)
-    const [available, setAvailable] = useState(installedReadme)
-    useEffect(() => {
-        const api = window.plugins
-        setAvailable(installedReadme)
-        if (installedReadme || !api || !ref.current) return
-        let active = true
-        const observer = new IntersectionObserver(entries => {
-            if (!entries.some(entry => entry.isIntersecting)) return
-            observer.disconnect()
-            void api.hasReadme(id).then(result => {
-                if (active) setAvailable(result.ok && result.data)
-            }).catch(() => { if (active) setAvailable(false) })
-        })
-        observer.observe(ref.current)
-        return () => { active = false; observer.disconnect() }
-    }, [id, installedReadme])
-    return <div className="plugin-card-actions" ref={ref}>
-        {children}
-        {available && <button type="button" className="secondary-button" disabled={busy} onClick={() => open(id, error => {
-            if (error) onError(error)
-            else setAvailable(false)
-        })}>文档</button>}
-    </div>
+    const [hidden, setHidden] = useState(false)
+    if (!installedReadme || hidden) return null
+    return <button type="button" className="secondary-button" disabled={busy} onClick={() => open(id, error => {
+        if (error) onError(error)
+        else setHidden(true)
+    })}>文档</button>
 }

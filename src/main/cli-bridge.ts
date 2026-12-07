@@ -61,7 +61,10 @@ export async function answerCli(endpoint: CliEndpoint,
         const command = input?.command
         let result: Result<unknown>
         try {
-            result = typeof command === 'string' ? await execute(command, input?.input) : {ok: false, error: 'CLI 请求格式无效或不完整。'}
+            result = typeof command === 'string' ? await execute(command, input?.input) : {
+                ok: false,
+                error: 'CLI 请求格式无效或不完整。'
+            }
         } catch {
             result = {ok: false, error: 'FduNav 服务初始化失败。'}
         }

@@ -12,7 +12,7 @@ import {
 import {ConfirmDialog} from '../ConfirmDialog'
 import {Icon} from '../Icon'
 import {emptyPluginState} from './runtime'
-import {MarketActions} from './PluginReadme'
+import {PluginDocsButton} from './PluginReadme'
 import '../styles/plugins.css'
 
 type Confirmation = { action: 'enable' | 'remove'; plugin: InstalledPlugin }
@@ -48,8 +48,7 @@ const viewLabels: Record<PluginView, string> = {
 }
 
 function reloadManager(tab: PanelTab = 'local') {
-    window.location.hash = tab === 'market' ? 'plugins/market' : 'plugins'
-    window.location.reload()
+    void window.plugins?.openManager({tab, reload: true})
 }
 
 type PluginTag = { label: string; value?: string }
@@ -126,8 +125,8 @@ function DownloadStatus({progress}: { progress: PluginDownloadProgress }) {
     </div>
 }
 
-export function PluginPanel({startupError, initialTab = 'local'}: {
-    startupError?: string; initialTab?: PanelTab
+export function PluginPanel({startupError, initialTab = 'local', managerSequence}: {
+    startupError?: string; initialTab?: PanelTab; managerSequence?: number
 }) {
     const api = window.plugins
     const [state, setState] = useState(emptyPluginState)
@@ -145,6 +144,10 @@ export function PluginPanel({startupError, initialTab = 'local'}: {
     const [marketError, setMarketError] = useState('')
     const [marketLoading, setMarketLoading] = useState(!!api)
     const [download, setDownload] = useState<PluginDownloadProgress | null>(null)
+
+    useEffect(() => {
+        setTab(initialTab)
+    }, [initialTab, managerSequence])
 
     useEffect(() => {
         if (!api?.onDownloadProgress) return
@@ -311,7 +314,7 @@ export function PluginPanel({startupError, initialTab = 'local'}: {
     return <div className="plugins-panel" aria-busy={loading || busy}>
         <header className="plugins-header">
             <div className="plugins-heading">
-                <h1>插件</h1>
+                <h2 className="settings-panel-title">插件</h2>
             </div>
             <div className="plugins-header-actions">
                 <div className="plugins-tabs" role="group" aria-label="插件视图">
@@ -474,15 +477,17 @@ export function PluginPanel({startupError, initialTab = 'local'}: {
                                 {installed && <p className="plugin-card-detail">
                                     <span>版本</span>v{installed.manifest.version}
                                 </p>}
-                                <MarketActions id={item.id} installedReadme={!!installed?.hasReadme} busy={busy} onError={setError}>
+                                <div className="plugin-card-actions">
                                     <button type="button" className="secondary-button plugin-repo-button"
                                             title={item.repo}
                                             onClick={() => void api?.openLink(item.repo).then(result => {
-                                                 if (!result.ok) setError(result.error)
-                                             }).catch(() => setError('无法打开插件仓库。'))}>
+                                                if (!result.ok) setError(result.error)
+                                            }).catch(() => setError('无法打开插件仓库。'))}>
                                         <Icon name="github"/>
                                         <span>仓库</span>
                                     </button>
+                                    <PluginDocsButton id={item.id} installedReadme={!!installed?.hasReadme} busy={busy}
+                                                      onError={setError}/>
                                     <button type="button" className="secondary-button"
                                             disabled={!api || busy || !installedReady || !market}
                                             onClick={() => installMarket(item.id)}>
@@ -496,7 +501,7 @@ export function PluginPanel({startupError, initialTab = 'local'}: {
                                                               plugin: installed
                                                           })}>卸载
                                     </button>}
-                                </MarketActions>
+                                </div>
                             </li>
                         })}
                     </ul>}
