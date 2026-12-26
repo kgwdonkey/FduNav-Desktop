@@ -6,7 +6,7 @@ import {Icon} from './Icon'
 
 export function MailComposer({initial, accounts, onClose, onSent, onDraftChange, onViewSent}: {
     initial: MailDraft; accounts: MailAccount[]; onClose: () => void; onSent: (result: MailSendResult) => void
-    onDraftChange: () => void; onViewSent: () => void
+    onDraftChange: () => void; onViewSent: (accountId: string) => void
 }) {
     const [draft, setDraft] = useState(initial), [version, setVersion] = useState(0), [status, setStatus] = useState(initial.sendState ? '发送状态待确认' : initial.updatedAt ? '草稿已保存' : '')
     const [error, setError] = useState(''), [sending, setSending] = useState(false), [closing, setClosing] = useState(false)
@@ -351,7 +351,7 @@ export function MailComposer({initial, accounts, onClose, onSent, onDraftChange,
                     </button>
                     <button type="button" className="mail-text-button" onClick={() => {
                         onClose();
-                        onViewSent()
+                        onViewSent(draft.accountId)
                     }}>查看已发送
                     </button>
                 </div> : <button type="button" className="secondary-button" title="删除草稿" aria-label="删除草稿"

@@ -740,8 +740,13 @@ export function MailboxPage({initialMail = null, onInitialMailOpened, onSettings
         }} onSent={result => {
             setNotice(result.message);
             setRefresh(value => value + 1)
-        }} onViewSent={() => {
-            navigate('sent');
+        }} onViewSent={senderId => {
+            setAccountId(accounts.some(account => account.id === senderId) ? senderId : '')
+            setSearch('')
+            setQuery('')
+            setUnreadOnly(false)
+            navigate('sent')
+            setRefresh(value => value + 1)
         }}/>}
         {preview && <MailAttachmentPreview attachment={preview} onClose={() => {
             setPreview(null);
