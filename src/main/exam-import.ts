@@ -146,7 +146,7 @@ function updatedExam(current: CalendarEvent, item: CalendarEvent): CalendarEvent
     const title = current.exam && current.title === `${current.exam.course}考试` ? item.title : current.title
     return {
         ...current, title, startDate: item.startDate, endDate: item.endDate, startTime: item.startTime,
-        endTime: item.endTime, location: item.location, exam: item.exam,
+        endTime: item.endTime, allDay: item.allDay, location: item.location, exam: item.exam,
         notes: current.notes === current.exam?.notes ? item.notes : current.notes
     }
 }
