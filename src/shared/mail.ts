@@ -348,6 +348,18 @@ export interface MailboxAPI {
     openLink(url: string): Promise<Result<null>>
 }
 
+function mailAccountLabel(value: unknown, address: string) {
+    if (typeof value !== 'string' || (value.length > 80 && value !== address) || asciiControl.test(value)) return null
+    const label = value.trim() || address
+    return asciiControl.test(label) ? null : label.slice(0, 80).replace(/[\uD800-\uDBFF]$/, '')
+}
+
+function smtpField(field?: keyof MailInput) {
+    if (field === 'host') return 'smtpHost'
+    if (field === 'username') return 'smtpUsername'
+    return field === 'password' ? 'smtpPassword' : 'smtpPort'
+}
+
 export function validateMailAccount(input: unknown): Result<MailAccountInput> & { field?: string } {
     const checked = validateMailInput(input)
     if (!checked.ok) return checked
@@ -356,12 +368,8 @@ export function validateMailAccount(input: unknown): Result<MailAccountInput> & 
         ok: false,
         error: '邮箱账号引用无效。'
     }
-    if (typeof value.label !== 'string' || (value.label.length > 80 && value.label !== checked.data.address) ||
-        asciiControl.test(value.label) || (!value.label.trim() && asciiControl.test(checked.data.address))) return {
-        ok: false,
-        error: '邮箱名称最多 80 个字符。',
-        field: 'label'
-    }
+    const label = mailAccountLabel(value.label, checked.data.address)
+    if (label === null) return {ok: false, error: '邮箱名称最多 80 个字符。', field: 'label'}
     let smtp: MailSmtpInput | null = null
     if (value.smtp !== null) {
         if (!value.smtp || typeof value.smtp !== 'object' || Array.isArray(value.smtp)) return {
@@ -374,8 +382,7 @@ export function validateMailAccount(input: unknown): Result<MailAccountInput> & 
         if (!valid.ok) return {
             ok: false,
             error: '发信设置：' + valid.error,
-            field: valid.field === 'host' ? 'smtpHost' : valid.field === 'username' ? 'smtpUsername' :
-                valid.field === 'password' ? 'smtpPassword' : 'smtpPort'
+            field: smtpField(valid.field)
         }
         if (typeof raw.useImapCredentials !== 'boolean') return {ok: false, error: '发信账号设置无效。'}
         const {enabled: _enabled, ...connection} = valid.data
@@ -386,13 +393,55 @@ export function validateMailAccount(input: unknown): Result<MailAccountInput> & 
         data: {
             ...checked.data,
             id: value.id as string | undefined,
-            label: (value.label.trim() || checked.data.address).slice(0, 80).replace(/[\uD800-\uDBFF]$/, ''),
+            label,
             smtp
         }
     }
 }
 
 export const mailUploadBytes = (data: string) => data.length * 3 / 4 - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0)
+
+function validUploadData(data: unknown): data is string {
+    if (typeof data !== 'string' || data.length > 27962028 || data.length % 4 !== 0) return false
+    const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0
+    return !/[^A-Za-z0-9+/]/.test(data.slice(0, data.length - padding))
+}
+
+function validateMailUploads(attachments: unknown): Result<MailUpload[]> {
+    if (!Array.isArray(attachments) || attachments.length > 20) return {
+        ok: false,
+        error: '每封邮件最多添加 20 个附件。'
+    }
+    let bytes = 0
+    for (const a of attachments) {
+        if (!a || typeof a !== 'object' || typeof a.name !== 'string' || a.name.length > 255 || unsafeFileCharacter.test(a.name) ||
+            typeof a.type !== 'string' || a.type.length > 120 || /[\r\n]/.test(a.type) || !validUploadData(a.data)) return {
+            ok: false,
+            error: '附件格式无效，请重新添加。'
+        }
+        bytes += mailUploadBytes(a.data)
+        if (bytes > 20 * 1024 * 1024) return {ok: false, error: '附件总大小不能超过 20 MB。'}
+    }
+    return {ok: true, data: attachments}
+}
+
+function validateDraftReferences(v: Record<string, unknown>): Result<null> {
+    const messageId = (id: unknown) => typeof id === 'string' && id.length < 1000 && /^<[^\s<>]+@[^\s<>]+>$/.test(id)
+    if (v.inReplyTo !== undefined && !messageId(v.inReplyTo)) return {ok: false, error: '回复邮件的引用无效。'}
+    if (v.references !== undefined && (!Array.isArray(v.references) || v.references.length > 100 || !v.references.every(messageId))) return {
+        ok: false,
+        error: '邮件会话引用无效。'
+    }
+    if ((v.sendState === undefined) !== (v.sendRequestId === undefined) || (v.sendState !== undefined && v.sendState !== 'unknown')) return {
+        ok: false,
+        error: '草稿发送状态无效。'
+    }
+    if (v.sendRequestId !== undefined && (typeof v.sendRequestId !== 'string' || !/^[a-zA-Z0-9_-]{16,64}$/.test(v.sendRequestId))) return {
+        ok: false,
+        error: '草稿发送引用无效。'
+    }
+    return {ok: true, data: null}
+}
 
 export function validateMailDraft(input: unknown): Result<MailDraft> {
     if (!input || typeof input !== 'object' || Array.isArray(input)) return {ok: false, error: '邮件草稿格式无效。'}
@@ -409,38 +458,14 @@ export function validateMailDraft(input: unknown): Result<MailDraft> {
             error: '收件人、主题或正文格式无效。'
         }
     }
-    if (!Array.isArray(v.attachments) || v.attachments.length > 20) return {
-        ok: false,
-        error: '每封邮件最多添加 20 个附件。'
-    }
-    let bytes = 0
-    for (const a of v.attachments) {
-        if (!a || typeof a !== 'object' || typeof a.name !== 'string' || a.name.length > 255 || unsafeFileCharacter.test(a.name) ||
-            typeof a.type !== 'string' || a.type.length > 120 || /[\r\n]/.test(a.type) || typeof a.data !== 'string' || a.data.length > 27962028 || a.data.length % 4 !== 0 || /[^A-Za-z0-9+/]/.test(a.data.slice(0, a.data.length - (a.data.endsWith('==') ? 2 : a.data.endsWith('=') ? 1 : 0)))) return {
-            ok: false,
-            error: '附件格式无效，请重新添加。'
-        }
-        bytes += mailUploadBytes(a.data)
-        if (bytes > 20 * 1024 * 1024) return {ok: false, error: '附件总大小不能超过 20 MB。'}
-    }
-    const messageId = (id: unknown) => typeof id === 'string' && id.length < 1000 && /^<[^\s<>]+@[^\s<>]+>$/.test(id)
-    if (v.inReplyTo !== undefined && !messageId(v.inReplyTo)) return {ok: false, error: '回复邮件的引用无效。'}
-    if (v.references !== undefined && (!Array.isArray(v.references) || v.references.length > 100 || !v.references.every(messageId))) return {
-        ok: false,
-        error: '邮件会话引用无效。'
-    }
-    if ((v.sendState === undefined) !== (v.sendRequestId === undefined) || (v.sendState !== undefined && v.sendState !== 'unknown')) return {
-        ok: false,
-        error: '草稿发送状态无效。'
-    }
-    if (v.sendRequestId !== undefined && (typeof v.sendRequestId !== 'string' || !/^[a-zA-Z0-9_-]{16,64}$/.test(v.sendRequestId))) return {
-        ok: false,
-        error: '草稿发送引用无效。'
-    }
+    const uploads = validateMailUploads(v.attachments)
+    if (!uploads.ok) return uploads
+    const references = validateDraftReferences(v)
+    if (!references.ok) return references
     return {
         ok: true, data: {
             id: v.id, accountId: v.accountId, to: v.to as string, cc: v.cc as string, bcc: v.bcc as string,
-            subject: v.subject as string, body: v.body as string, attachments: v.attachments as MailUpload[],
+            subject: v.subject as string, body: v.body as string, attachments: uploads.data,
             ...(v.inReplyTo ? {inReplyTo: v.inReplyTo as string} : {}), ...(v.references ? {references: v.references as string[]} : {}),
             ...(v.sendState ? {
                 sendState: 'unknown' as const,
