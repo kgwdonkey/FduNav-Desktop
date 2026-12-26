@@ -356,7 +356,8 @@ export function validateMailAccount(input: unknown): Result<MailAccountInput> & 
         ok: false,
         error: '邮箱账号引用无效。'
     }
-    if (typeof value.label !== 'string' || value.label.length > 80 || asciiControl.test(value.label)) return {
+    if (typeof value.label !== 'string' || (value.label.length > 80 && value.label !== checked.data.address) ||
+        asciiControl.test(value.label) || (!value.label.trim() && asciiControl.test(checked.data.address))) return {
         ok: false,
         error: '邮箱名称最多 80 个字符。',
         field: 'label'
@@ -385,7 +386,7 @@ export function validateMailAccount(input: unknown): Result<MailAccountInput> & 
         data: {
             ...checked.data,
             id: value.id as string | undefined,
-            label: value.label.trim() || checked.data.address,
+            label: (value.label.trim() || checked.data.address).slice(0, 80).replace(/[\uD800-\uDBFF]$/, ''),
             smtp
         }
     }
