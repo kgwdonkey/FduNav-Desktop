@@ -49,7 +49,13 @@ export class TodoReminderService {
                     if (!schedule || schedule.startAt + 60_000 < now ||
                         this.db.todoReminderDelivered(username, todo.id, schedule.remindAt)) continue
                     if (schedule.remindAt > now) delay = Math.min(delay, schedule.remindAt - now)
-                    else this.show(username, todo, schedule.remindAt)
+                    else {
+                        try {
+                            this.show(username, todo, schedule.remindAt)
+                        } catch (error) {
+                            console.warn('待办提醒未能显示。', error)
+                        }
+                    }
                 }
             }
         } catch (error) {

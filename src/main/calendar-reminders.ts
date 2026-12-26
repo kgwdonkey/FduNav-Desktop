@@ -49,7 +49,13 @@ export class CalendarReminderService {
                     if (!schedule || schedule.startAt + 60_000 < now ||
                         this.db.calendarReminderDelivered(username, event.id, schedule.remindAt)) continue
                     if (schedule.remindAt > now) delay = Math.min(delay, schedule.remindAt - now)
-                    else this.show(username, event, schedule.remindAt)
+                    else {
+                        try {
+                            this.show(username, event, schedule.remindAt)
+                        } catch (error) {
+                            console.warn('日历提醒未能显示。', error)
+                        }
+                    }
                 }
             }
         } catch (error) {
