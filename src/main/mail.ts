@@ -74,16 +74,18 @@ export function registerMailHandlers(db: AppDatabase, campus: AccountService, re
         const running = overviewPending.get(owner)
         if (running?.revision === revision) return running.request
         const pending = (async (): Promise<MailOverview> => {
-            if (!(await accounts.list()).length) {
+            const list = await accounts.list()
+            accounts.assert(owner, revision)
+            if (!list.length) {
                 return {configured: false, items: [], errors: [], updatedAt: new Date().toISOString()}
             }
             const page = await client.messages({scope: 'inbox', limit: 3})
+            accounts.assert(owner, revision)
             return {configured: true, items: page.items, errors: page.errors, updatedAt: new Date().toISOString()}
         })()
         overviewPending.set(owner, {revision, request: pending})
         try {
             const data = await pending
-            accounts.assert(owner, revision)
             if (overviewPending.get(owner)?.request === pending) overviewCache.set(owner, {revision, data})
             return data
         } finally {
