@@ -131,14 +131,17 @@ export class NoticeSummaryService {
             preferences,
             settings,
             username: account.username,
+            lastLogin: account.last_login,
             key: summaryProfileKey(preferences, settings, account.username)
         }
     }
 
-    async detail(ref: NoticeRef) {
-        const owner = this.db.getAccount()?.username
+    async detail(ref: NoticeRef, signal?: AbortSignal) {
+        const owner = this.db.getAccount()
         const detail = await this.readDetail(ref)
-        if (!owner || this.db.getAccount()?.username !== owner) throw new Error('账号已变化，请重新读取通知。')
+        signal?.throwIfAborted()
+        const current = this.db.getAccount()
+        if (!owner || current?.username !== owner.username || current.last_login !== owner.last_login) throw new Error('账号已变化，请重新读取通知。')
         if (!detail.requiresLogin && detail.content.trim() && !detail.attachmentError) {
             this.db.observeNoticeBody(ref, createHash('sha256').update(detail.content.trim()).digest('hex'))
         }
@@ -155,7 +158,7 @@ export class NoticeSummaryService {
         return {
             ...profile,
             notice,
-            job: JSON.stringify([profile.key, notice.sourceId, notice.url, notice.title, notice.published])
+            job: JSON.stringify([profile.key, profile.lastLogin, notice.sourceId, notice.url, notice.title, notice.published])
         }
     }
 
@@ -172,7 +175,7 @@ export class NoticeSummaryService {
             if (this.context(ref).job !== context.job) throw new Error('通知、账号、消息偏好或 LLM 设置已变化，请重新生成摘要。')
         }
         assertCurrent()
-        const detail = await this.detail(ref)
+        const detail = await this.detail(ref, cancelled)
         assertCurrent()
         if (detail.requiresLogin) throw new Error('需要登录后才能生成摘要。')
         const content = detail.content.trim()
