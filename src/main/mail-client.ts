@@ -226,7 +226,6 @@ export class MailClient {
             const {message} = await this.selectMessage(client, id, true),
                 attachment = messageAttachments(message).find(value => value.part === part)
             if (!attachment) throw new MailError('not_found', '附件已不存在。')
-            if (attachment.size > 25 * 1024 * 1024) throw new MailError('invalid_args', '附件超过 25 MB，请使用官方邮箱下载。')
             const result = await downloadMailPart(client, reference.uid, part, 25 * 1024 * 1024, signal)
             if (result.truncated) throw new MailError('invalid_args', '附件超过下载上限，未保存不完整文件。')
             return {data: result.data, name: attachment.name, type: attachment.type}
