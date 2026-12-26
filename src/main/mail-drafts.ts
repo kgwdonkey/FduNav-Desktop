@@ -57,6 +57,11 @@ export class MailDrafts {
         return () => this.busy.delete(key)
     }
 
+    private releasingDraft(existing: MailDraft | null, draft: MailDraft) {
+        return existing?.sendState === 'unknown' && !draft.sendState &&
+            this.fingerprint(existing) === this.fingerprint(draft)
+    }
+
     async save(raw: unknown, lockedOwner?: string): Promise<MailDraftSummary> {
         const checked = validateMailDraft(raw)
         if (!checked.ok) throw new MailError('invalid_args', checked.error)
@@ -66,8 +71,10 @@ export class MailDrafts {
             await this.accounts.available()
             const existing = this.db.getMailDraft(owner, draft.id) ? await this.get(draft.id) : null
             if (!lockedOwner && existing?.sendState && (draft.sendRequestId !== existing.sendRequestId || draft.sendState !== existing.sendState || this.fingerprint(existing) !== this.fingerprint(draft))) throw new MailError('forbidden', '这封草稿的发送结果尚未确认，请先核对已发送邮件。')
-            const accounts = await this.accounts.list()
-            if (!accounts.some(account => account.id === draft.accountId)) throw new MailError('forbidden', '发件邮箱已移除，请选择另一个邮箱后保存。')
+            if (!lockedOwner || !this.releasingDraft(existing, draft)) {
+                const accounts = await this.accounts.list()
+                if (!accounts.some(account => account.id === draft.accountId)) throw new MailError('forbidden', '发件邮箱已移除，请选择另一个邮箱后保存。')
+            }
             const encrypted = await this.secrets.encrypt(JSON.stringify(draft))
             this.accounts.assert(owner, revision)
             if (!this.db.getMailDraft(owner, draft.id) && this.db.listMailDraftIds(owner).length >= 200) throw new MailError('invalid_args', '本地草稿已达 200 封，请先清理不需要的草稿。')
