@@ -1,5 +1,6 @@
 import {setTimeout as delay} from 'node:timers/promises'
 import type {AppDatabase} from './database'
+import type {CampusVpn} from './campus-vpn'
 import type {SecretStorage} from './llm-settings'
 import {ResearchError} from './research-error'
 import {forumPath} from './plugin-resources'
@@ -36,7 +37,8 @@ export class CampusAuthService {
 
     private generations = new Map<string, number>()
 
-    constructor(private db: AppDatabase, private secrets: SecretStorage, private request: typeof fetch = fetch) {
+    constructor(private db: AppDatabase, private secrets: SecretStorage, private request: typeof fetch = fetch,
+                private vpn?: Pick<CampusVpn, 'community'>) {
     }
 
     async state(username: string): Promise<CampusState> {
@@ -217,11 +219,19 @@ export class CampusAuthService {
     }
 
     private async fetchOnce(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+        const target = new URL(url)
+        if (target.username || target.password || target.hash ||
+            !['https://auth.fduhole.com', 'https://forum.fduhole.com', 'https://danke.fduhole.com',
+                'https://image.fduhole.com', 'https://www.fduhole.com'].includes(target.origin)) {
+            throw new ResearchError('campus_endpoint_forbidden', '不允许请求此旦挞接口。', 400)
+        }
         try {
-            return await this.request(url, {
+            const options: RequestInit = {
                 ...init, redirect: 'error', cache: 'no-store',
                 signal: init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
-            })
+            }
+            const direct = () => this.request(target.href, options)
+            return await (this.vpn ? this.vpn.community(target.href, options, direct) : direct())
         } catch (error) {
             init.signal?.throwIfAborted()
             if (error instanceof Error && error.name === 'TimeoutError') {

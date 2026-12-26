@@ -118,51 +118,79 @@ function rankingResult(text: string, scope: CampusScope, username: string) {
 }
 
 function scalars(row: Record<string, unknown> | null, keys: string[]) {
-    return Object.fromEntries(keys.flatMap(key => {
-        const value = row?.[key]
-        return value === null || typeof value === 'string' || typeof value === 'number' ? [[key, value]] : []
-    }))
+    return Object.fromEntries(Object.entries(row ?? {}).filter(([key, value]) =>
+        keys.includes(key) && (value === null || typeof value === 'string' || typeof value === 'number')))
 }
 
-function termSelector(text: string, id: 'semester' | 'allSemesters') {
+const formDocument = load('')
+
+function formElement(tag: 'meta' | 'input' | 'select' | 'option', attributes: Record<string, string>) {
+    const field = formDocument('body').clone()
+    const node = field.get(0)
+    if (!node) throw new Error('生成校园表单失败。')
+    node.tagName = tag
+    return field.attr(attributes)
+}
+
+function termSelectorHtml(text: string, id: 'semester' | 'allSemesters') {
     const $ = load(text)
-    const select = $('#' + id).first()
+    const select = id === 'semester' ? $('#semester').first() : $('#allSemesters').first()
     if (!select.length) throw new Error('未找到教务学期列表。')
-    const filtered = load('<select id="' + id + '"></select>')
+    const filtered = formElement('select', {id})
     select.find('option').each((_, element) => {
         const item = $(element)
         const value = item.attr('value') ?? ''
         if (!/^\d{1,12}$/.test(value)) return
-        const option = filtered('<option>').attr('value', value).text(item.text())
-        if (item.attr('selected') !== undefined) option.attr('selected','selected')
-        filtered('select').append(option)
+        const option = formElement('option', {value}).text(item.text())
+        if (item.attr('selected') !== undefined) option.attr('selected', 'selected')
+        filtered.append(option)
     })
-    return filtered('body').html() ?? ''
+    return formDocument.html(filtered)
+}
+
+function semesterGrades(url: URL, text: string) {
+    const semester = url.searchParams.get('semester')
+    if (!semester || !/^\d{1,12}$/.test(semester)) throw new Error('未取得学期编号。')
+    const map: unknown = JSON.parse(text)?.semesterId2studentGrades
+    if (!map || typeof map !== 'object' || Array.isArray(map)) throw new Error('未取得学期成绩。')
+    const rows: unknown = Object.entries(map).find(([key]) => key === semester)?.[1] ?? []
+    if (!Array.isArray(rows)) throw new Error('成绩数据格式错误。')
+    const grades = rows.map(row => scalars(row, [
+        'lessonCode', 'courseCode', 'courseName', 'courseNameEn', 'courseModuleTypeName', 'courseType',
+        'gaGrade', 'gp', 'credit', 'credits'
+    ]))
+    return JSON.stringify({semesterId2studentGrades: Object.fromEntries([[semester, grades]])})
+}
+
+function rankingFormHtml(text: string, scope: CampusScope) {
+    const $ = load(text)
+    const grade = $('input[name=grade]').val()?.toString() ?? ''
+    const department = $('input[name=departmentAssoc]').val()?.toString() ?? ''
+    if (!/^\d{1,8}$/.test(grade) || !/^\d{1,16}$/.test(department)) {
+        scope.grade = scope.department = undefined
+        throw new Error('无法确认当前专业和年级。')
+    }
+    scope.grade = grade
+    scope.department = department
+    const year = formElement('input', {name: 'grade', value: grade})
+    const dept = formElement('input', {name: 'departmentAssoc', value: department})
+    return formDocument.html(year) + formDocument.html(dept)
 }
 
 export function campusResult(url: string, text: string, scope: CampusScope, username: string) {
-    const path = new URL(url).pathname
+    const target = new URL(url)
+    const path = target.pathname
     if (url === 'https://ecard.fudan.edu.cn/epay' || url.endsWith('/*default/index.do')) return ''
-    if (path === '/epay/consume/index') return '<meta name="_csrf" content="session">'
-    if (path.endsWith('/course-table')) return termSelector(text, 'allSemesters')
-    if (path.includes('/grade/sheet/semester-index/')) return termSelector(text, 'semester')
+    if (path === '/epay/consume/index') return formDocument.html(formElement('meta', {name: '_csrf', content: 'session'}))
+    if (path.endsWith('/course-table')) return termSelectorHtml(text, 'allSemesters')
+    if (path.includes('/grade/sheet/semester-index/')) return termSelectorHtml(text, 'semester')
     if (path.endsWith('/fudanelec/wap/default/info')) {
         const reply = JSON.parse(text)
         return JSON.stringify({...scalars(reply, ['e']), d: scalars(reply?.d, [
             'fj_used', 'fj_surplus', 'fj_update_time', 'xq', 'ssmc', 'fjmc'
         ])})
     }
-    if (path.includes('/grade/sheet/info/')) {
-        const semester = new URL(url).searchParams.get('semester')!
-        const map = JSON.parse(text)?.semesterId2studentGrades
-        if (!map || typeof map !== 'object' || Array.isArray(map)) throw new Error('未取得学期成绩。')
-        const rows = map[semester] ?? []
-        if (!Array.isArray(rows)) throw new Error('成绩数据格式错误。')
-        return JSON.stringify({semesterId2studentGrades: {[semester]: rows.map(row => scalars(row, [
-            'lessonCode', 'courseCode', 'courseName', 'courseNameEn', 'courseModuleTypeName', 'courseType',
-            'gaGrade', 'gp', 'credit', 'credits'
-        ]))}})
-    }
+    if (path.includes('/grade/sheet/info/')) return semesterGrades(target, text)
     if (path.endsWith('/print-data')) {
         const student = JSON.parse(text)?.studentTableVms?.[0]?.id
         if (!/^\d{1,16}$/.test(String(student))) throw new Error('无法确认当前教务身份。')
@@ -170,16 +198,7 @@ export function campusResult(url: string, text: string, scope: CampusScope, user
         scope.department = scope.grade = undefined
         return JSON.stringify({studentTableVms: [{id: student}]})
     }
-    if (path.includes('/grade/my-gpa/search-index/')) {
-        const $ = load(text)
-        scope.grade = $('input[name=grade]').val()?.toString()
-        scope.department = $('input[name=departmentAssoc]').val()?.toString()
-        if (!/^\d{1,8}$/.test(scope.grade ?? '') || !/^\d{1,16}$/.test(scope.department ?? '')) {
-            scope.grade = scope.department = undefined
-            throw new Error('无法确认当前专业和年级。')
-        }
-        return '<input name="grade" value="' + scope.grade + '"><input name="departmentAssoc" value="' + scope.department + '">'
-    }
+    if (path.includes('/grade/my-gpa/search-index/')) return rankingFormHtml(text, scope)
     if (path.endsWith('/grade/my-gpa/search')) return rankingResult(text, scope, username)
     return text
 }

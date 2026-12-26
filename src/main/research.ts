@@ -22,10 +22,7 @@ export interface ResearchServices {
 export function registerResearchHandlers(db: AppDatabase, accounts: AccountService,
                                          register: RegisterBusinessHandler): ResearchServices {
     const settings = new ResearchSettingsService(db, secureStorage)
-    const campus = new CampusAuthService(db, secureStorage, (url, init) => {
-        if (typeof url !== 'string' || !init) throw new Error('旦挞请求无效。')
-        return accounts.vpn.community(url, init, () => fetch(url, init))
-    })
+    const campus = new CampusAuthService(db, secureStorage, fetch, accounts.vpn)
     const forum = new CampusResearchService(campus, () => ({timeoutMs: 20_000, maxContentChars: 4000}))
 
     function username() {

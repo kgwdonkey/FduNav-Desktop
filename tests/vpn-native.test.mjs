@@ -28,6 +28,23 @@ const {output} = await bundle.generate({format: 'cjs', codeSplitting: false})
 await bundle.close()
 const load = new Function('require', 'module', 'exports', 'fetch', output[0].code)
 const require = createRequire(import.meta.url)
+const dependencies = new Map([
+    ['node:crypto', require('node:crypto')],
+    ['node:dns/promises', require('node:dns/promises')],
+    ['node:events', require('node:events')],
+    ['node:fs/promises', require('node:fs/promises')],
+    ['node:https', require('node:https')],
+    ['node:net', require('node:net')],
+    ['node:os', require('node:os')],
+    ['node:path', require('node:path')],
+    ['node:stream', require('node:stream')],
+    ['node:timers', require('node:timers')],
+    ['node:timers/promises', require('node:timers/promises')],
+    ['node:zlib', require('node:zlib')],
+    ['cheerio', require('cheerio')],
+    ['semver', require('semver')],
+    ['tough-cookie', require('tough-cookie')]
+])
 const portal = 'https://webvpn.fudan.edu.cn'
 const timetable = 'https://fdjwgl.fudan.edu.cn/student/for-std/course-table'
 const listing = '<select id="allSemesters"><option selected value="23">模拟学期</option></select>' +
@@ -108,7 +125,11 @@ async function fixture() {
         }
     }
     const module = {exports: {}}
-    load(name => name === 'electron' ? electron : require(name), module, module.exports, async (url, init) => {
+    load(name => {
+        if (name === 'electron') return electron
+        assert.ok(dependencies.has(name), '测试未声明的依赖：' + name)
+        return dependencies.get(name)
+    }, module, module.exports, async (url, init) => {
         direct.push({url: String(url), init})
         return new Response(String(url).includes('mlibrary.') ? library : 'direct')
     })

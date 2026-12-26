@@ -103,7 +103,15 @@ export class CampusReader {
     private async direct(value: string, body: string | undefined, headers: Record<string, string>,
                          parent: BrowserWindow, signal: AbortSignal) {
         const url = new URL(value)
-        if (url.hostname === '10.64.130.6') return fetch(url, {redirect: 'error', signal, credentials: 'omit'})
+        if (url.origin === 'http://10.64.130.6') {
+            if (body !== undefined || !['/', '/daystatus.asp'].includes(url.pathname)) {
+                throw new Error('无效的教室查询。')
+            }
+            const room = new URL('http://10.64.130.6/')
+            if (url.pathname === '/daystatus.asp') room.pathname = '/daystatus.asp'
+            room.search = url.searchParams.toString()
+            return fetch(room, {redirect: 'error', signal, credentials: 'omit'})
+        }
         const origin = url.origin
         let pending = this.readers.get(origin)
         if (!pending) {
@@ -141,7 +149,9 @@ export class CampusReader {
                 request.abort()
             }
             request.on('error', finish)
-            request.on('abort', () => finish(new Error('校园请求已中断。')))
+            request.on('abort', () => {
+                finish(new Error('校园请求已中断。'))
+            })
             request.on('redirect', (_status, _method, location) => {
                 if (!school(location, origin)) finish(new Error('已拦截校外跳转。'))
                 else if (value === busLists && !busLoginRedirect(location) && !auth.includes(new URL(location).origin)) {
@@ -160,11 +170,16 @@ export class CampusReader {
                 const chunks: Buffer[] = []
                 let size = 0
                 res.on('error', finish)
-                res.on('aborted', () => finish(new Error('学校未完整返回查询数据。')))
+                res.on('aborted', () => {
+                    finish(new Error('学校未完整返回查询数据。'))
+                })
                 res.on('end', () => {
                     if (!pending) return
                     const headers = {'content-type': String(res.headers['content-type'] ?? 'text/plain')}
-                    if (res.statusCode < 200 || res.statusCode > 599) return finish(new Error('校园响应状态无效。'))
+                    if (res.statusCode < 200 || res.statusCode > 599) {
+                        finish(new Error('校园响应状态无效。'))
+                        return
+                    }
                     const bytes = Buffer.concat(chunks)
                     const sample = bytes.toString('utf8', 0, 131072)
                     if (value === busLists && res.statusCode === 200 && busSessionExpired(sample) ||
