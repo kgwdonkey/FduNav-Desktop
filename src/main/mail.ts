@@ -28,10 +28,12 @@ export function registerMailHandlers(db: AppDatabase, campus: AccountService, re
         return input as Record<string, unknown>
     }
     const overviewCache = new Map<string, { revision: number; data: MailOverview }>()
-    const overviewPending = new Map<string, Promise<MailOverview>>()
+    const overviewPending = new Map<string, { revision: number; request: Promise<MailOverview> }>()
     const forgetOverview = () => {
         try {
-            overviewCache.delete(accounts.owner())
+            const username = accounts.owner()
+            overviewCache.delete(username)
+            overviewPending.delete(username)
         } catch {
         }
     }
@@ -70,7 +72,7 @@ export function registerMailHandlers(db: AppDatabase, campus: AccountService, re
         if (input !== true && cached && cached.revision === revision &&
             Date.now() - Date.parse(cached.data.updatedAt) < 5 * 60_000) return cached.data
         const running = overviewPending.get(owner)
-        if (running) return running
+        if (running?.revision === revision) return running.request
         const pending = (async (): Promise<MailOverview> => {
             if (!(await accounts.list()).length) {
                 return {configured: false, items: [], errors: [], updatedAt: new Date().toISOString()}
@@ -78,13 +80,14 @@ export function registerMailHandlers(db: AppDatabase, campus: AccountService, re
             const page = await client.messages({scope: 'inbox', limit: 3})
             return {configured: true, items: page.items, errors: page.errors, updatedAt: new Date().toISOString()}
         })()
-        overviewPending.set(owner, pending)
+        overviewPending.set(owner, {revision, request: pending})
         try {
             const data = await pending
-            overviewCache.set(owner, {revision, data})
+            accounts.assert(owner, revision)
+            if (overviewPending.get(owner)?.request === pending) overviewCache.set(owner, {revision, data})
             return data
         } finally {
-            overviewPending.delete(owner)
+            if (overviewPending.get(owner)?.request === pending) overviewPending.delete(owner)
         }
     })
     handle('mail:message', async input => {
