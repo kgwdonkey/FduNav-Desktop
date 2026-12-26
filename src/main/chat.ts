@@ -53,7 +53,7 @@ import {
 } from '../shared/research'
 import {CampusBudget, CampusResearchService} from './campus-research'
 import {createResearchToolRunner, researchToolAllowed} from './research-tools'
-import {buildReviewPayload, reviewDraft} from './chat-review'
+import {buildReviewPayload, reviewDraft, type ReviewInput} from './chat-review'
 import {
     answerIssues,
     characterLimit,
@@ -685,10 +685,7 @@ export function registerChatHandlers(db: AppDatabase, accounts: AccountService, 
             let currentToolNames: string[] = []
             let exhausted = false
 
-            const finalize = async (draftValue: string) => {
-                let answer = draftValue
-                let reviewed = false
-                let issues = answerIssues(answer, knownSourceIds(), answerLimit, permittedSources())
+            const prepareReview = (draft: string) => {
                 const sources = permittedSources()
                 const known = knownSourceIds()
                 const canReview = researchSettings.reviewEnabled && sources.length > 0 &&
@@ -697,7 +694,7 @@ export function registerChatHandlers(db: AppDatabase, accounts: AccountService, 
                     question: turn.user,
                     userTurns: [...previous.slice(-2).map(item => item.user), turn.user],
                     previousAnswer: previous.at(-1)?.reply.slice(0, 4000) || null,
-                    draft: answer,
+                    draft,
                     limit: answerLimit,
                     context: turn.context,
                     sources,
@@ -714,7 +711,30 @@ export function registerChatHandlers(db: AppDatabase, accounts: AccountService, 
                 }
                 const payload = canReview || requiredActions.length ? buildReviewPayload(reviewInput) : null
                 if (payload?.missingActions.length) warnings.push(`未能执行要求的检索或读取：${payload.missingActions.join(', ')}。`)
-                if (canReview && payload) {
+                return {reviewInput, payload: canReview ? payload : null}
+            }
+
+            const checkedAnswer = (answer: string, reviewed: boolean, {sources, known}: ReviewInput) => {
+                if (!answer.trim()) {
+                    answer = fallbackAnswer('模型未返回有效回答。', sources.length > 0)
+                    warnings.push('模型未返回有效回答。')
+                    turn.endReason = 'error'
+                }
+                if (reviewed) return answer
+                const issues = answerIssues(answer, known, answerLimit, sources)
+                if (!issues.length) return answer
+                const reason = issues.some(item => item.code === 'unknown_citations') ? '回答引用了不存在的来源。'
+                    : issues.some(item => item.code === 'whole_post_copy') ? '回答复制了完整来源内容。' : '回答超出字数上限。'
+                warnings.push(reason)
+                turn.endReason = 'error'
+                return answerLimit !== null && answerLimit < 80 ? shortFailure(answerLimit) : fallbackAnswer(reason, true)
+            }
+
+            const finalize = async (draftValue: string) => {
+                let answer = draftValue
+                let reviewed = false
+                const {reviewInput, payload} = prepareReview(draftValue)
+                if (payload) {
                     const reviewSignal = AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, deadline - Date.now()))])
                     try {
                         const outcome = await reviewDraft(reviewInput, payload, async (system, payload, label) => {
@@ -739,36 +759,21 @@ export function registerChatHandlers(db: AppDatabase, accounts: AccountService, 
                         })
                         answer = outcome.answer
                         reviewed = outcome.reviewed
-                        issues = outcome.issues
-                        if (outcome.warnings.length) warnings.push(...outcome.warnings)
+                        warnings.push(...outcome.warnings)
                         if (answer !== draftValue) {
                             record('model', '按核对结果修订回答', {before: draftValue.length, after: answer.length})
                         }
-                        if (issues.length) turn.endReason = 'error'
+                        if (outcome.issues.length) turn.endReason = 'error'
                     } catch (error) {
                         signal.throwIfAborted()
                         warnings.push(`答案核对未完成：${error instanceof Error ? error.message : '未知原因'}。已保留未核对回答。`)
                     }
                 }
                 assertCurrent()
-                if (!answer.trim()) {
-                    answer = fallbackAnswer('模型未返回有效回答。', sources.length > 0)
-                    warnings.push('模型未返回有效回答。')
-                    turn.endReason = 'error'
-                }
-                if (!reviewed) {
-                    issues = answerIssues(answer, known, answerLimit, sources)
-                    if (issues.length) {
-                        const reason = issues.some(item => item.code === 'unknown_citations') ? '回答引用了不存在的来源。'
-                            : issues.some(item => item.code === 'whole_post_copy') ? '回答复制了完整来源内容。' : '回答超出字数上限。'
-                        answer = answerLimit !== null && answerLimit < 80 ? shortFailure(answerLimit) : fallbackAnswer(reason, true)
-                        warnings.push(reason)
-                        turn.endReason = 'error'
-                    }
-                }
+                answer = checkedAnswer(answer, reviewed, reviewInput)
                 turn.reply = answer
                 turn.reviewed = reviewed
-                turn.sourceIds = [...citedSourceIds(answer)].filter(id => known.has(id))
+                turn.sourceIds = [...citedSourceIds(answer)].filter(id => reviewInput.known.has(id))
                 turn.warnings = [...new Set([...warnings, ...(researchRunner?.warnings() ?? [])])]
                 const lastMessage = turn.context.at(-1)
                 if (lastMessage?.role === 'assistant' && !lastMessage.tool_calls?.length) lastMessage.content = answer
@@ -1097,6 +1102,57 @@ export function registerChatHandlers(db: AppDatabase, accounts: AccountService, 
         }
     }
 
+    function applyMemoryAction(user: string, action: Extract<ChatAction, { kind: 'remember' | 'forget' }>) {
+        if (action.kind === 'forget') {
+            const before = db.getMemories(user).find(item => item.id === action.memory.id)
+            if (!before || before.text !== action.memory.text) throw new Error('记忆内容已变化，请重新查询后请求删除。')
+            db.removeMemory(user, before.id)
+            return {before, result: undefined}
+        }
+        if (!db.getMemoryEnabled(user)) throw new Error('记忆已关闭。')
+        const checked = validateMemory(action.memory)
+        if (!checked.ok) throw new Error(checked.error)
+        const now = new Date().toISOString()
+        if (action.targetId) {
+            const before = db.getMemories(user).find(item => item.id === action.targetId)
+            if (!before) throw new Error('目标记忆已不存在，请重新发起。')
+            if (before.text !== action.previousText) throw new Error('记忆已变化，请重新发起更新。')
+            const result = {...before, ...checked.data, updatedAt: now, seenCount: (before.seenCount ?? 0) + 1}
+            db.saveMemory(user, result)
+            return {before, result}
+        }
+        if (db.getMemories(user).length >= 500) throw new Error('记忆已达 500 条，请先清理。')
+        const result = {...checked.data, id: randomUUID(), createdAt: now, updatedAt: now, seenCount: 1}
+        db.saveMemory(user, result)
+        return {before: null, result}
+    }
+
+    function changeAgendaItem(user: string, action: Extract<ChatAction, { before: CalendarEvent | Todo }>) {
+        const todo = action.kind === 'update_todo' || action.kind === 'delete_todo'
+        const before = todo ? db.getTodo(user, action.before.id)
+            : db.getCalendarEvents(user).find(item => item.id === action.before.id)
+        if (!before || JSON.stringify(before) !== JSON.stringify(action.before)) {
+            if (action.kind === 'update_todo') throw new Error('待办已变化，请重新查询后请求修改。')
+            if (action.kind === 'update_event') throw new Error('日程已变化，请重新查询后请求修改。')
+            throw new Error('记录已变化，请重新查询后请求删除。')
+        }
+        if (action.kind === 'update_todo') return {before, result: todos.save(user, {...action.after, id: before.id})}
+        if (action.kind === 'update_event') return {before, result: calendar.save(user, {...action.after, id: before.id})}
+        if (action.kind === 'delete_todo') todos.remove(user, before.id)
+        else calendar.remove(user, before.id)
+        return {before, result: undefined}
+    }
+
+    function executeAction(user: string, action: ChatAction) {
+        if (action.kind === 'remember' || action.kind === 'forget') return applyMemoryAction(user, action)
+        if (action.kind === 'update_todo' || action.kind === 'update_event' ||
+            action.kind === 'delete_todo' || action.kind === 'delete_event') return changeAgendaItem(user, action)
+        const payload = action.kind === 'create_todo' ? action.todo : action.after
+        if ('id' in payload) throw new Error('新增请求不能包含已有记录 ID。')
+        const result = action.kind === 'create_todo' ? todos.save(user, action.todo) : calendar.save(user, action.after)
+        return {before: null, result}
+    }
+
     function applyActionDecision(user: string, turnId: string, requestId: string, allow: boolean) {
         const request = load(user).find(item => item.id === turnId)?.actionRequests?.find(item => item.id === requestId)
         if (!request) throw new Error('操作请求不存在或已被清除。')
@@ -1110,55 +1166,7 @@ export function registerChatHandlers(db: AppDatabase, accounts: AccountService, 
             try {
                 db.transaction(() => {
                     const action = request.action
-                    let result: CalendarEventOrTodoOrMemory | undefined
-                    let before: CalendarEventOrTodoOrMemory | null = null
-                    if (action.kind === 'remember') {
-                        if (!db.getMemoryEnabled(user)) throw new Error('记忆已关闭。')
-                        const checked = validateMemory(action.memory)
-                        if (!checked.ok) throw new Error(checked.error)
-                        const now = new Date().toISOString()
-                        if (action.targetId) {
-                            const target = db.getMemories(user).find(item => item.id === action.targetId)
-                            if (!target) throw new Error('目标记忆已不存在，请重新发起。')
-                            if (target.text !== action.previousText) throw new Error('记忆已变化，请重新发起更新。')
-                            before = target
-                            result = {
-                                ...target, ...checked.data, id: target.id, createdAt: target.createdAt,
-                                updatedAt: now, seenCount: (target.seenCount ?? 0) + 1
-                            }
-                            db.saveMemory(user, result)
-                        } else {
-                            if (db.getMemories(user).length >= 500) throw new Error('记忆已达 500 条，请先清理。')
-                            result = {...checked.data, id: randomUUID(), createdAt: now, updatedAt: now, seenCount: 1}
-                            db.saveMemory(user, result)
-                        }
-                    } else if (action.kind === 'forget') {
-                        before = db.getMemories(user).find(item => item.id === action.memory.id) ?? null
-                        if (!before || before.id !== action.memory.id || before.text !== action.memory.text) {
-                            throw new Error('记忆内容已变化，请重新查询后请求删除。')
-                        }
-                        db.removeMemory(user, before.id)
-                    } else if (action.kind === 'update_todo') {
-                        const current = db.getTodo(user, action.before.id)
-                        if (!current || JSON.stringify(current) !== JSON.stringify(action.before)) throw new Error('待办已变化，请重新查询后请求修改。')
-                        before = current
-                        result = todos.save(user, {...action.after, id: current.id})
-                    } else if (action.kind === 'update_event') {
-                        const current = db.getCalendarEvents(user).find(item => item.id === action.before.id)
-                        if (!current || JSON.stringify(current) !== JSON.stringify(action.before)) throw new Error('日程已变化，请重新查询后请求修改。')
-                        before = current
-                        result = calendar.save(user, {...action.after, id: current.id})
-                    } else if (action.kind === 'delete_todo' || action.kind === 'delete_event') {
-                        before = action.kind === 'delete_todo' ? db.getTodo(user, action.before.id)
-                            : db.getCalendarEvents(user).find(item => item.id === action.before.id) ?? null
-                        if (!before || JSON.stringify(before) !== JSON.stringify(action.before)) throw new Error('记录已变化，请重新查询后请求删除。')
-                        if (action.kind === 'delete_todo') todos.remove(user, action.before.id)
-                        else calendar.remove(user, action.before.id)
-                    } else {
-                        const payload = action.kind === 'create_todo' ? action.todo : action.after
-                        if ('id' in payload) throw new Error('新增请求不能包含已有记录 ID。')
-                        result = action.kind === 'create_todo' ? todos.save(user, action.todo) : calendar.save(user, action.after)
-                    }
+                    const {before, result} = executeAction(user, action)
                     updateActionRequest(user, turnId, requestId, item => {
                         item.status = 'completed';
                         item.result = result
@@ -1246,6 +1254,37 @@ export function registerChatHandlers(db: AppDatabase, accounts: AccountService, 
         void shell.openExternal(url.href)
         return null
     })
+
+    function findActionRecord(user: string, id: string) {
+        return db.getCalendarEvents(user).find(item => item.id === id)
+            ?? db.getTodo(user, id) ?? db.getMemories(user).find(item => item.id === id) ?? null
+    }
+
+    function undoSavedRecord(user: string, kind: ChatAction['kind'], {before, after}: NonNullable<ChatActionRequest['checkpoint']>) {
+        const update = kind === 'update_event' || kind === 'update_todo'
+        if (!after && !update) throw new Error('缺少操作结果，无法撤销。')
+        const current = after ? findActionRecord(user, after.id) : null
+        if ((update && !before) || !current || JSON.stringify(current) !== JSON.stringify(after)) {
+            throw new Error('记录已被修改或删除，撤销已停止，避免覆盖你的后续修改。')
+        }
+        if (kind === 'update_todo') todos.save(user, before as Todo)
+        else if (kind === 'update_event') calendar.save(user, before as CalendarEvent)
+        else if (kind === 'create_event') calendar.remove(user, current.id)
+        else if (kind === 'create_todo') todos.remove(user, current.id)
+        else db.removeMemory(user, current.id)
+    }
+
+    function restoreMemory(user: string, kind: 'remember' | 'forget', {before, after}: NonNullable<ChatActionRequest['checkpoint']>) {
+        if (kind === 'forget') {
+            if (!before || db.getMemories(user).some(item => item.id === before.id)) throw new Error('记忆已恢复或发生变化，无法撤销。')
+        } else {
+            if (!before || !after) throw new Error('旧记忆更新缺少原始记录，无法安全撤销，请在记忆设置中编辑。')
+            const current = db.getMemories(user).find(item => item.id === after.id)
+            if (!current || JSON.stringify(current) !== JSON.stringify(after)) throw new Error('记忆已被修改或删除，无法撤销。')
+        }
+        db.saveMemory(user, before as Memory)
+    }
+
     handle('chat:undo', (user, input) => {
         if (running.has(scope(user))) throw new Error('请等待回复结束后撤销。')
         if (!input || typeof input !== 'object') throw new Error('撤销参数无效。')
@@ -1255,35 +1294,18 @@ export function registerChatHandlers(db: AppDatabase, accounts: AccountService, 
         if (!request) throw new Error('操作记录不存在。')
         if (request.status === 'undone') return snapshot(user)
         if (request.status !== 'completed' || !request.checkpoint) throw new Error('此操作没有可用的撤销记录。')
-        const {before, after} = request.checkpoint
+        const checkpoint = request.checkpoint
         db.transaction(() => {
-            const kind = request.action.kind
-            const findCurrent = (id: string) => db.getCalendarEvents(user).find(item => item.id === id)
-                ?? db.getTodo(user, id) ?? db.getMemories(user).find(item => item.id === id) ?? null
-            if (kind === 'forget') {
-                if (!before || db.getMemories(user).some(item => item.id === before.id)) throw new Error('记忆已恢复或发生变化，无法撤销。')
-                db.saveMemory(user, before as Memory)
-            } else if (request.action.kind === 'remember' && request.action.targetId) {
-                if (!before || !after) throw new Error('旧记忆更新缺少原始记录，无法安全撤销，请在记忆设置中编辑。')
-                const current = db.getMemories(user).find(item => item.id === after.id)
-                if (!current || JSON.stringify(current) !== JSON.stringify(after)) throw new Error('记忆已被修改或删除，无法撤销。')
-                db.saveMemory(user, before as Memory)
-            } else if (kind === 'update_event' || kind === 'update_todo') {
-                const current = after ? findCurrent(after.id) : null
-                if (!before || !current || JSON.stringify(current) !== JSON.stringify(after)) throw new Error('记录已被修改或删除，撤销已停止，避免覆盖你的后续修改。')
-                if (kind === 'update_todo') todos.save(user, before as Todo)
-                else calendar.save(user, before as CalendarEvent)
+            const {kind} = request.action
+            if (kind === 'forget' || (kind === 'remember' && request.action.targetId)) {
+                restoreMemory(user, kind, checkpoint)
             } else if (kind === 'delete_event' || kind === 'delete_todo') {
-                if (!before || findCurrent(before.id)) throw new Error('记录已存在，无法恢复。')
+                const {before} = checkpoint
+                if (!before || findActionRecord(user, before.id)) throw new Error('记录已存在，无法恢复。')
                 if (kind === 'delete_todo') todos.restore(user, before as Todo)
                 else calendar.restore(user, before as CalendarEvent)
             } else {
-                if (!after) throw new Error('缺少操作结果，无法撤销。')
-                const current = findCurrent(after.id)
-                if (!current || JSON.stringify(current) !== JSON.stringify(after)) throw new Error('记录已被修改或删除，撤销已停止，避免覆盖你的后续修改。')
-                if (kind === 'create_event') calendar.remove(user, after.id)
-                else if (kind === 'create_todo') todos.remove(user, after.id)
-                else db.removeMemory(user, after.id)
+                undoSavedRecord(user, kind, checkpoint)
             }
             updateActionRequest(user, turnId, requestId, item => {
                 item.status = 'undone';
