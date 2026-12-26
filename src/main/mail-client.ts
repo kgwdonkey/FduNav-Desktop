@@ -102,6 +102,7 @@ export class MailClient {
         const streams: Stream[] = [], errors: MailPage['errors'] = []
         const results = await mapMailLimit(selected, 3, async account => this.imap(owner, account.id, !!options.agent, async (client, stored, signal) => {
             const result: Stream[] = []
+            let searchError = ''
             const folders = this.chooseFolders(await this.listFolders(client, stored), scope, raw.folder)
             if (folders.length > 100) throw new MailError('invalid_args', '文件夹较多，请选择单个文件夹查看。')
             for (const folder of folders) {
@@ -119,7 +120,10 @@ export class MailClient {
                     search.before = new Date(Date.parse(options.period.to) + 86400000).toISOString().slice(0, 10)
                 }
                 const found = await client.search(search, {uid: true})
-                if (!found) throw new MailError('transient', '邮箱服务器未能完成搜索，请稍后重试。')
+                if (!found) {
+                    searchError = '邮箱服务器未能完成搜索，请稍后重试。'
+                    continue
+                }
                 const uids = found.filter(uid => !position || uid < position.before).sort((a, b) => b - a)
                 if (!uids.length) continue
                 const candidateIds = uids.slice(0, limit + 1)
@@ -137,19 +141,15 @@ export class MailClient {
                 })
                 result.push({key, validity, items, hasMore: uids.length > candidateIds.length})
             }
-            return result
+            return {streams: result, searchError}
         }, options.external))
         results.forEach((result, index) => {
-            if (result.status === 'fulfilled') streams.push(...result.value)
-            else {
-                const account = selected.at(index)
-                if (!account) throw new MailError('transient', '邮箱列表已变化，请刷新后重试。')
-                errors.push({
-                    accountId: account.id,
-                    address: account.address,
-                    message: safeMailError(result.reason).message
-                })
-            }
+            if (result.status === 'fulfilled') streams.push(...result.value.streams)
+            const message = result.status === 'rejected' ? safeMailError(result.reason).message : result.value.searchError
+            if (!message) return
+            const account = selected.at(index)
+            if (!account) throw new MailError('transient', '邮箱列表已变化，请刷新后重试。')
+            errors.push({accountId: account.id, address: account.address, message})
         })
         const items: MailItem[] = []
         for (const stream of streams) if (!positions.has(stream.key) && stream.items.length) positions.set(stream.key, {
