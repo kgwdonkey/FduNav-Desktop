@@ -68,8 +68,9 @@ export function registerTimetableHandlers(db: AppDatabase, accounts: AccountServ
                     }
                 }
                 const {semesters, defaultId} = await read(timetableUrl, parseSemesters)
+                const refreshCurrent = event.source === 'renderer' && refresh && semesterId === cached?.semesterId
                 const selected = semesters.find(item => item.id === (semesterId ?? cached?.semesterId ?? defaultId))
-                    ?? (semesterId === undefined ? semesters.find(item => item.id === defaultId) : undefined)
+                    ?? (semesterId === undefined || refreshCurrent ? semesters.find(item => item.id === defaultId) : undefined)
                 if (!selected) throw new AuthError('未找到学期，请刷新课表后重试。')
                 const courses = await read(`${timetableUrl}/semester/${selected.id}/print-data`, parseUndergraduateCourses)
                 return {
