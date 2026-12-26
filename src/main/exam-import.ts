@@ -40,6 +40,28 @@ function parseTimes(text: string): [string, string] | null {
     return [start, end]
 }
 
+function examDetails(cells: string[], field: (pattern: RegExp) => string) {
+    const descriptive = cells.filter(cell => !/^\d+$/.test(cell) && !datePattern.test(cell) && !/\d{1,2}:\d{2}/.test(cell) &&
+        !/(考场|地点|教室|座位|考试形式|考试方式|校区|楼|室)/.test(cell))
+    const course = field(/^(?:课程(?:名称)?|考试科目|科目)$/) || descriptive[0] || cells[0]
+    const location = field(/考场|考试地点|教室/) || cells.find(cell => /(考场|地点|教室|校区|楼|室)/.test(cell) && !datePattern.test(cell)) || ''
+    const seat = field(/座位/) || cells.find(cell => /座位/.test(cell)) || ''
+    return {course, location, seat}
+}
+
+function parseExamRow(cells: string[], field: (pattern: RegExp) => string, selectedTerm: string, sourceId: string): ParsedExam | null {
+    const text = cells.join(' ')
+    const date = parseDate(text)
+    const times = parseTimes(text)
+    const term = field(/学期/) || selectedTerm || (date ? examTerm(date) : '')
+    const cancelled = /^(?:已取消|取消|已撤销)$/.test(field(/状态/))
+    if ((!date || !times) && !(cancelled && sourceId && term)) return null
+    const {course, location, seat} = examDetails(cells, field)
+    if (!course) return null
+    const [startTime, endTime] = times ?? ['', '']
+    return {course, date: date ?? '', startTime, endTime, location, seat, term, sourceId, cancelled}
+}
+
 export function parseExamPage(html: string) {
     const $ = load(html)
     const exams: ParsedExam[] = []
@@ -54,29 +76,9 @@ export function parseExamPage(html: string) {
         const cells = values.filter(Boolean)
         if (cells.length < 2) return
         rowCount++
-        const text = cells.join(' ')
-        const date = parseDate(text)
-        const times = parseTimes(text)
         const sourceId = $(row).attr('data-exam-id') || field(/^(?:考试安排编号|考试编号)$/)
-        const term = field(/学期/) || selectedTerm || (date ? examTerm(date) : '')
-        const cancelled = /^(?:已取消|取消|已撤销)$/.test(field(/状态/))
-        if ((!date || !times) && !(cancelled && sourceId && term)) return
-        const descriptive = cells.filter(cell => !/^\d+$/.test(cell) && !datePattern.test(cell) && !/\d{1,2}:\d{2}/.test(cell) &&
-            !/(考场|地点|教室|座位|考试形式|考试方式|校区|楼|室)/.test(cell))
-        const course = field(/^(?:课程(?:名称)?|考试科目|科目)$/) || descriptive[0] || cells[0]
-        if (!course) return
-        const location = field(/考场|考试地点|教室/) || cells.find(cell => /(考场|地点|教室|校区|楼|室)/.test(cell) && !datePattern.test(cell)) || ''
-        const seat = field(/座位/) || cells.find(cell => /座位/.test(cell)) || ''
-        const exam: ParsedExam = {
-            course,
-            date: date ?? '',
-            startTime: times?.[0] ?? '',
-            endTime: times?.[1] ?? '',
-            location,
-            seat,
-            term, sourceId, cancelled
-        }
-        exams.push(exam)
+        const exam = parseExamRow(cells, field, selectedTerm, sourceId)
+        if (exam) exams.push(exam)
     })
     const total = /(?:本学期|当前学期)(?:的)?全部考试(?:安排)?[\s，,:：]*(?:共|总计)\s*(\d+)\s*(?:条|场)/.exec($.root().text())
     const completeTerm = selectedTerm && total && Number(total[1]) === exams.length && rowCount === exams.length &&
@@ -112,9 +114,7 @@ export function examEvent(exam: ParsedExam, reminderMinutes: CalendarReminderMin
     }
 }
 
-export function reconcileExams({exams, completeTerm}: ReturnType<typeof parseExamPage>, existing: CalendarEvent[],
-                               reminderMinutes: CalendarReminderMinutes) {
-    const added: CalendarEvent[] = [], updated: CalendarEvent[] = [], removed: string[] = []
+function matchExams(exams: ParsedExam[], existing: CalendarEvent[], reminderMinutes: CalendarReminderMinutes) {
     const pending = exams.map(exam => ({exam, item: examEvent(exam, reminderMinutes), match: undefined as CalendarEvent | undefined}))
     const used = new Set<string>()
     const ambiguous = () => new Error('同一课程存在多条无法区分的考试安排，请核对教务系统。')
@@ -128,7 +128,7 @@ export function reconcileExams({exams, completeTerm}: ReturnType<typeof parseExa
         if (row.match) used.add(row.match.id)
     }
     for (const row of pending) {
-        const {exam, item} = row
+        const {exam} = row
         if (!row.match) {
             const candidates = existing.filter(event => !used.has(event.id) && event.exam?.course === exam.course &&
                 event.exam.term === exam.term && !(event.exam.sourceId && exam.sourceId))
@@ -138,18 +138,30 @@ export function reconcileExams({exams, completeTerm}: ReturnType<typeof parseExa
                 used.add(row.match.id)
             }
         }
-        const current = row.match
+    }
+    return {pending, used}
+}
+
+function updatedExam(current: CalendarEvent, item: CalendarEvent): CalendarEvent {
+    const title = current.exam && current.title === `${current.exam.course}考试` ? item.title : current.title
+    return {
+        ...current, title, startDate: item.startDate, endDate: item.endDate, startTime: item.startTime,
+        endTime: item.endTime, location: item.location, exam: item.exam,
+        notes: current.notes === current.exam?.notes ? item.notes : current.notes
+    }
+}
+
+export function reconcileExams({exams, completeTerm}: ReturnType<typeof parseExamPage>, existing: CalendarEvent[],
+                               reminderMinutes: CalendarReminderMinutes) {
+    const added: CalendarEvent[] = [], updated: CalendarEvent[] = [], removed: string[] = []
+    const {pending, used} = matchExams(exams, existing, reminderMinutes)
+    for (const {exam, item, match: current} of pending) {
         if (exam.cancelled) {
             if (current) removed.push(current.id)
         } else if (!current) {
             added.push(item)
         } else {
-            const title = current.exam && current.title === `${current.exam.course}考试` ? item.title : current.title
-            const next = {
-                ...current, title, startDate: item.startDate, endDate: item.endDate, startTime: item.startTime,
-                endTime: item.endTime, location: item.location, exam: item.exam,
-                notes: current.notes === current.exam?.notes ? item.notes : current.notes
-            }
+            const next = updatedExam(current, item)
             if (JSON.stringify(current) !== JSON.stringify(next)) updated.push(next)
         }
     }
