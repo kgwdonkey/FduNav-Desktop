@@ -92,6 +92,10 @@ function toolError(error: unknown): ToolError {
     return new ToolError('internal', error instanceof Error ? error.message : '工具执行失败。')
 }
 
+function shortenText(text: string, limit: number) {
+    return text.slice(0, limit).replace(/[\uD800-\uDBFF]$/, '')
+}
+
 function textArg(input: Fields, key: string, required = false, max = 500): string {
     const value = ownField(input, key)
     if (value === undefined) {
@@ -267,13 +271,22 @@ export function createResearchToolRunner(context: ResearchToolContext): Research
                         upsert(source)
                         return {...source, source: 'web' as const}
                     })
-                    return {
-                        query: response.query,
-                        provider: response.provider,
-                        notice: response.notice,
-                        results,
-                        remainingResearch: budgetLeft()
+                    const payload = {...response, results, remainingResearch: budgetLeft()}
+                    while (JSON.stringify(payload).length > maxToolResultChars - 400) {
+                        const limit = Math.floor(Math.max(...results.map(item => item.snippet.length)) * 0.8)
+                        if (limit < 100) {
+                            if (results.length <= 1) throw new ToolError('budget_exhausted', '网页来源信息超过本轮输出上限。')
+                            results.pop()
+                            payload.notice = response.notice + ' 仅返回前 ' + results.length + ' 条结果。'
+                            continue
+                        }
+                        for (const item of results) {
+                            if (item.snippet.length <= limit) continue
+                            item.snippet = shortenText(item.snippet, limit)
+                            item.truncated = true
+                        }
                     }
+                    return payload
                 }
                 if (toolName === 'read_web') {
                     const sourceId = textArg(input, 'sourceId', true, 20)
@@ -281,10 +294,16 @@ export function createResearchToolRunner(context: ResearchToolContext): Research
                     if (!source) throw new ResearchError('unknown_source', '来源编号不存在，请先搜索。', 404)
                     const page = await awaitWithAbort(readWebPage(source, settings.httpTimeoutSeconds * 1000, signal), signal)
                     checkTime()
+                    const payload = {...page, remainingResearch: budgetLeft()}
+                    while (JSON.stringify(payload).length > maxToolResultChars - 400) {
+                        if (payload.text.length <= 1) throw new ToolError('budget_exhausted', '网页来源信息超过本轮输出上限。')
+                        payload.text = shortenText(payload.text, Math.floor(payload.text.length * 0.8))
+                        payload.truncated = true
+                    }
                     source.pageRead = true
-                    source.pageTruncated = page.truncated
+                    source.pageTruncated = payload.truncated
                     upsert(source)
-                    return {...page, remainingResearch: budgetLeft()}
+                    return payload
                 }
                 if (toolName === 'search_campus_posts') {
                     const page = await awaitWithAbort(campus.searchPosts(username, textArg(input, 'query', true),
