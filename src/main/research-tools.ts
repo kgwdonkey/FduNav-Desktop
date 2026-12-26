@@ -373,6 +373,26 @@ export function createResearchToolRunner(context: ResearchToolContext): Research
         },
     } satisfies Record<ResearchToolName, (input: Fields) => unknown>
 
+    function execute(name: ResearchToolName, input: Fields) {
+        switch (name) {
+            case 'search_web':
+                return handlers.search_web(input)
+            case 'read_web':
+                return handlers.read_web(input)
+            case 'search_campus_posts':
+                return handlers.search_campus_posts(input)
+            case 'read_campus_thread':
+                return handlers.read_campus_thread(input)
+            case 'search_course_reviews':
+                return handlers.search_course_reviews(input)
+            case 'read_course_reviews':
+                return handlers.read_course_reviews(input)
+            case 'plan_research':
+                return handlers.plan_research(input)
+        }
+        throw new ToolError('forbidden', '不支持的工具。')
+    }
+
     return {
         campusAllowed: () => campusEnabled,
         warnings: () => notices,
@@ -404,7 +424,7 @@ export function createResearchToolRunner(context: ResearchToolContext): Research
                 throw new ToolError('forbidden', '本轮没有可用的网页检索，请先配置 Tavily 或改用已有资料。')
             }
             try {
-                return await handlers[toolName](input)
+                return await execute(toolName, input)
             } catch (error) {
                 checkTime()
                 if (error instanceof ResearchError && campusAuthCodes.has(error.code)) {
