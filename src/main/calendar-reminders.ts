@@ -5,6 +5,7 @@ import {calendarReminderSchedule} from '../shared/calendar-reminders'
 
 export class CalendarReminderService {
     private timer: ReturnType<typeof setTimeout> | undefined
+    private checkQueued = false
     private stopped = false
     private active = new Map<Notification, { username: string; id: string }>()
 
@@ -27,7 +28,12 @@ export class CalendarReminderService {
                 this.active.delete(notification)
             }
         }
-        this.check()
+        if (this.checkQueued || this.stopped) return
+        this.checkQueued = true
+        queueMicrotask(() => {
+            this.checkQueued = false
+            this.check()
+        })
     }
 
     private check = () => {
