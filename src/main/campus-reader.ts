@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto'
+import {get as getClassroomPage} from 'node:http'
 import {BrowserWindow, net, session, type Session} from 'electron'
 import {load} from 'cheerio'
 import type {AccountService} from './accounts'
@@ -10,6 +11,29 @@ import {busLists, busLoginRedirect, busSessionExpired} from './campus-bus.ts'
 
 const cardIndex = 'https://ecard.fudan.edu.cn/epay/consume/index'
 const auth = ['https://uis.fudan.edu.cn', 'https://id.fudan.edu.cn']
+
+function readClassroom(pathname: string, params: URLSearchParams, signal: AbortSignal) {
+    const building = params.get('b')
+    const date = params.get('day')
+    if (!building || !/^(HGD|HGX|H[2-6]|F[12]|J[AB]|Z2)$/.test(building) ||
+        !date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('无效的教室查询。')
+    const path = pathname === '/daystatus.asp' ? '/daystatus.asp?b=' + building + '&day=' + date
+        : '/?b=' + building + '&c=&p=&day=' + date
+    return new Promise<Response>((resolve, reject) => {
+        const request = getClassroomPage({hostname: '10.64.130.6', port: 80, path, agent: false, signal}, response => {
+            if (response.statusCode !== 200) {
+                response.destroy()
+                reject(new Error('教室查询未返回有效页面。'))
+                return
+            }
+            const type = response.headers['content-type'] ?? 'text/html'
+            void limitedBody(response).then(bytes => new Response(bytes, {
+                headers: {'content-type': type}
+            })).then(resolve, reject)
+        })
+        request.on('error', reject)
+    })
+}
 
 function school(value: string, origin: string) {
     try {
@@ -107,10 +131,7 @@ export class CampusReader {
             if (body !== undefined || !['/', '/daystatus.asp'].includes(url.pathname)) {
                 throw new Error('无效的教室查询。')
             }
-            const room = new URL('http://10.64.130.6/')
-            if (url.pathname === '/daystatus.asp') room.pathname = '/daystatus.asp'
-            room.search = url.searchParams.toString()
-            return fetch(room, {redirect: 'error', signal, credentials: 'omit'})
+            return readClassroom(url.pathname, url.searchParams, signal)
         }
         const origin = url.origin
         let pending = this.readers.get(origin)

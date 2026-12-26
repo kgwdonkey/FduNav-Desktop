@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import {EventEmitter} from 'node:events'
+import {Readable} from 'node:stream'
 import {createRequire} from 'node:module'
 import {isAbsolute, resolve} from 'node:path'
 import {test} from 'node:test'
@@ -127,6 +128,16 @@ async function fixture() {
     const module = {exports: {}}
     load(name => {
         if (name === 'electron') return electron
+        if (name === 'node:http') return {
+            get(options, receive) {
+                direct.push(options)
+                const item = responses.shift()
+                assert.ok(item)
+                const stream = Object.assign(Readable.from([Buffer.from(item.text)]), {statusCode: item.status, headers:{}})
+                queueMicrotask(() => receive(stream))
+                return new EventEmitter()
+            }
+        }
         assert.ok(dependencies.has(name), '测试未声明的依赖：' + name)
         return dependencies.get(name)
     }, module, module.exports, async (url, init) => {
@@ -249,6 +260,22 @@ test('原生旦挞登录、读帖、刷新、图片与课评默认只使用本�
     vpn.setCommunity(false)
     await campus.get('fixture','/holes',{},1000)
     assert.equal(direct[0].url, 'https://forum.fduhole.com/api/holes')
+    await vpn.dispose()
+})
+
+test('直连教室只从固定站点读取选定教学楼和日期，不携带身份也不跟随跳转', async () => {
+    const {api,accounts,vpn,responses,direct} = await fixture()
+    await vpn.logout()
+    const reader = new api.CampusReader(accounts)
+    const query = path => reader.query({campus:true,auth:'fudan-uis',url:'https://classroom.campus.invalid'+path},
+        {},AbortSignal.timeout(2000))
+    responses.push({status:200,text:'fixture'},{status:302,text:'redirect'})
+    assert.equal((await query('/daystatus.asp?day=2026-12-27&b=HGX')).body,'fixture')
+    await assert.rejects(query('/?c=&p=&day=2026-12-27&b=H2'),/有效页面/)
+    await assert.rejects(query('/?c=&p=&day=2026-12-27&b=H2&other=x'),/授权/)
+    assert.deepEqual(direct.map(r=>r.path),['/daystatus.asp?b=HGX&day=2026-12-27','/?b=H2&c=&p=&day=2026-12-27'])
+    assert.ok(direct.every(r=>r.hostname==='10.64.130.6' && r.port===80 && !r.headers && !r.auth))
+    reader.dispose()
     await vpn.dispose()
 })
 
