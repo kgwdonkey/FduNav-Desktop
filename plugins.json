@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updatedAt": "2026-12-24T17:58:08Z",
+  "updatedAt": "2026-12-26T18:50:15Z",
   "plugins": [
     {
       "id": "top.cpjinan.rhinelabui",
@@ -85,6 +85,18 @@
       "name": "超星学习通",
       "description": "自动汇总本学期作业、考试、视频进度和单元小测，查看学习通收件箱，支持将未交作业添加到 FduNav 待办。需要宿主支持交互网页会话。",
       "repo": "https://github.com/kgwdonkey/FduNav-Plugin-Chaoxing"
+    },
+    {
+      "id": "io.github.kgwdonkey.campus",
+      "name": "校园服务",
+      "description": "查询校车、空教室、食堂就餐指数、寝室用电、校园卡流水和成绩排名。需支持校园只读权限的 FduNav 桌面版。",
+      "repo": "https://github.com/kgwdonkey/FduNav-Plugin-Campus"
+    },
+    {
+      "id": "io.github.kgwdonkey.campus-vpn",
+      "name": "校园网 VPN",
+      "description": "用复旦 WebVPN 访问 FduNav 已接入的校园服务。默认包含树洞和课评，可单独关闭。需要支持校园网连接管理权限的 API 2 桌面端。",
+      "repo": "https://github.com/kgwdonkey/FduNav-Plugin-CampusVPN"
     }
   ]
 }
