@@ -685,6 +685,7 @@ export function registerChatHandlers(db: AppDatabase, accounts: AccountService, 
             let currentToolNames: string[] = []
             let exhausted = false
 
+            const runtimeWarnings = () => [...warnings, ...(researchRunner?.warnings() ?? [])]
             const prepareReview = (draft: string) => {
                 const sources = permittedSources()
                 const known = knownSourceIds()
@@ -707,7 +708,7 @@ export function registerChatHandlers(db: AppDatabase, accounts: AccountService, 
                     } : {remainingToolCalls: 0, remainingCampusPages: 0, remainingSeconds: 0},
                     requiredActions,
                     retrievalForbidden: noRetrieval,
-                    runtimeNotices: [...warnings, ...(researchRunner?.warnings() ?? [])],
+                    runtimeNotices: runtimeWarnings(),
                 }
                 const payload = canReview || requiredActions.length ? buildReviewPayload(reviewInput) : null
                 if (payload?.missingActions.length) warnings.push(`未能执行要求的检索或读取：${payload.missingActions.join(', ')}。`)
@@ -774,7 +775,7 @@ export function registerChatHandlers(db: AppDatabase, accounts: AccountService, 
                 turn.reply = answer
                 turn.reviewed = reviewed
                 turn.sourceIds = [...citedSourceIds(answer)].filter(id => reviewInput.known.has(id))
-                turn.warnings = [...new Set([...warnings, ...(researchRunner?.warnings() ?? [])])]
+                turn.warnings = [...new Set(runtimeWarnings())]
                 const lastMessage = turn.context.at(-1)
                 if (lastMessage?.role === 'assistant' && !lastMessage.tool_calls?.length) lastMessage.content = answer
                 if (turn.endReason !== 'error') turn.endReason = exhausted ? 'budget' : 'answered'
