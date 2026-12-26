@@ -289,6 +289,7 @@ export class MailClient {
                 await this.drafts.saveReceipt(owner, raw.requestId, {fingerprint, state: 'pending'})
                 let delivered: Awaited<ReturnType<typeof deliverMail>>
                 try {
+                    this.accounts.owner(owner)
                     delivered = await this.deliver(account, prepared, signal)
                 } catch (error) {
                     const known = error instanceof MailError && error.code !== 'send_unknown'
