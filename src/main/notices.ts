@@ -36,6 +36,7 @@ export function registerNoticeHandlers(db: AppDatabase, accounts: AccountService
     const detailImages = new Map<string, Set<string>>()
     const detailKey = (notice: NoticeRef) => JSON.stringify([notice.sourceId, notice.url])
     let refreshing: Promise<void> | null = null
+    let refreshingSingleSource = false
     let autoSummaryGeneration = 0
     const pendingAutoSummaries = new Map<string, { notice: NoticeRef; username: string }>()
     const pendingReminders = new Map<string, { notice: NoticeRef; username: string; receivedAt: number }>()
@@ -109,6 +110,7 @@ export function registerNoticeHandlers(db: AppDatabase, accounts: AccountService
     }
 
     function refreshNotices(source?: ReturnType<AppDatabase['getSource']>): Promise<void> {
+        if (!source && refreshing && refreshingSingleSource) return refreshing.then(() => refreshNotices())
         if (source && refreshing) return refreshing.then(() => {
             const current = db.getSource(source.id)
             if (current?.enabled && current.revision === source.revision) return refreshNotices(current)
@@ -119,6 +121,7 @@ export function registerNoticeHandlers(db: AppDatabase, accounts: AccountService
             const autoSummary = db.getNoticeAutoSummary()
             const generation = autoSummaryGeneration
             const request = source ? refresh.refreshSource(source).then(() => db.getNotices()) : refresh.refresh()
+            refreshingSingleSource = !!source
             refreshing = request.then(list => {
                 if (!username || db.getAccount()?.username !== username) return
                 for (const [key, pending] of pendingReminders) {
