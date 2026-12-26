@@ -364,11 +364,20 @@ export function registerChatHandlers(db: AppDatabase, accounts: AccountService, 
         const abort = (reason: ChatCancelReason) => {
             active.controller.abort(reason);
         }
+        const login = accounts.getState().lastLogin
+        const sameAccount = () => {
+            const current = accounts.getState()
+            return current.status === 'signed-in' && current.username === user && current.lastLogin === login
+        }
+        const checkAccount = () => {
+            if (!sameAccount()) abort('account_changed')
+        }
+        accounts.sessionEvents.on('change', checkAccount)
         try {
             const settings = JSON.stringify(db.getLlmSettings())
             const enabledSignal = llm.getRequestSignal()
             const assertCurrent = () => {
-                if (accounts.getState().status !== 'signed-in' || accounts.getState().username !== user) abort('account_changed')
+                checkAccount()
                 if (enabledSignal.aborted || settings !== JSON.stringify(db.getLlmSettings())) abort('settings_changed')
                 signal.throwIfAborted()
             }
@@ -433,6 +442,7 @@ export function registerChatHandlers(db: AppDatabase, accounts: AccountService, 
                 publish(user, false)
             }
             const campusState = await research.campus.state(user)
+            assertCurrent()
             const researchSettings = research.settings.get(campusState)
             const requestedMode = turn.sourceMode
             const campusReady = campusState.loggedIn
@@ -442,6 +452,7 @@ export function registerChatHandlers(db: AppDatabase, accounts: AccountService, 
             if (requestedMode === 'all' && !campusReady) warnings.push('旦挞未登录或凭据失效，本轮仅使用公开网页。')
             const searchApiKey = researchSettings.hasSearchApiKey
                 ? await research.settings.searchApiKey().catch(() => '') : ''
+            assertCurrent()
             const webReady = !!searchApiKey
             if (researchSettings.hasSearchApiKey && !webReady) warnings.push('Tavily API Key 无法读取，本轮仅使用其他可用来源。')
             const noRetrieval = retrievalForbidden(turn.user)
@@ -739,6 +750,7 @@ export function registerChatHandlers(db: AppDatabase, accounts: AccountService, 
                         warnings.push(`答案核对未完成：${error instanceof Error ? error.message : '未知原因'}。已保留未核对回答。`)
                     }
                 }
+                assertCurrent()
                 if (!answer.trim()) {
                     answer = fallbackAnswer('模型未返回有效回答。', sources.length > 0)
                     warnings.push('模型未返回有效回答。')
@@ -912,6 +924,7 @@ export function registerChatHandlers(db: AppDatabase, accounts: AccountService, 
             trace(turn, 'error', turn.error, {cancelReason: turn.cancelReason, detail: message},
                 signal.aborted ? 'cancelled' : 'failed', [connection?.apiKey ?? ''])
         } finally {
+            accounts.sessionEvents.off('change', checkAccount)
             if (watch) clearInterval(watch)
             if (turn.context.at(-1)?.role !== 'assistant') {
                 turn.context.push({role: 'assistant', content: '本轮没有生成回复（已停止或失败）。'})
@@ -928,7 +941,8 @@ export function registerChatHandlers(db: AppDatabase, accounts: AccountService, 
             } finally {
                 running.delete(scope(user));
                 publish(user)
-                flushDecisions(user)
+                if (signal.reason === 'account_changed' || !sameAccount()) queuedDecisions.delete(scope(user))
+                else flushDecisions(user)
             }
         }
     }
