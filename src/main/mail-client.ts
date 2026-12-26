@@ -119,7 +119,8 @@ export class MailClient {
                     search.before = new Date(Date.parse(options.period.to) + 86400000).toISOString().slice(0, 10)
                 }
                 const found = await client.search(search, {uid: true})
-                const uids = (found || []).filter(uid => !position || uid < position.before).sort((a, b) => b - a)
+                if (!found) throw new MailError('transient', '邮箱服务器未能完成搜索，请稍后重试。')
+                const uids = found.filter(uid => !position || uid < position.before).sort((a, b) => b - a)
                 if (!uids.length) continue
                 const candidateIds = uids.slice(0, limit + 1)
                 const messages = await client.fetchAll(candidateIds.join(','), {
@@ -327,7 +328,7 @@ export class MailClient {
                         if (!sent) throw new Error()
                         await client.mailboxOpen(sent.path, {readOnly: true})
                         const copies = await client.search({header: {'Message-ID': prepared.messageId}}, {uid: true})
-                        if (!(copies || []).length && !await client.append(sent.path, prepared.raw, ['\\Seen'])) throw new Error()
+                        if (!copies || (!copies.length && !await client.append(sent.path, prepared.raw, ['\\Seen']))) throw new Error()
                     })
                 } catch {
                     result.message += ' 已发送副本未能确认，请在官方邮箱核对。'

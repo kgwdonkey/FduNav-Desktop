@@ -1,6 +1,7 @@
 import {type FetchMessageObject, ImapFlow, type ImapFlowOptions, type MessageStructureObject} from 'imapflow'
 import {load} from 'cheerio'
 import type {MailInput, MailPeriod} from '../shared/mail.ts'
+import {MailError} from './mail-errors'
 
 export interface MailText {
     text: string;
@@ -91,10 +92,14 @@ export function createMailTransport(factory: (options: ImapFlowOptions) => ImapF
             signal.throwIfAborted()
             return {
                 uidValidity: mailbox.uidValidity.toString(), close,
-                search: async period => (await client.search({
-                    since: period.from,
-                    before: new Date(Date.parse(period.to) + 86400000).toISOString().slice(0, 10), deleted: false
-                }, {uid: true})) || [],
+                search: async period => {
+                    const found = await client.search({
+                        since: period.from,
+                        before: new Date(Date.parse(period.to) + 86400000).toISOString().slice(0, 10), deleted: false
+                    }, {uid: true})
+                    if (!found) throw new MailError('transient', '邮箱服务器未能完成搜索，请稍后重试。')
+                    return found
+                },
                 message: async uid => (await client.fetchOne(uid, {
                     uid: true,
                     envelope: true,
