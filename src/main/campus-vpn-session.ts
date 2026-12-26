@@ -11,9 +11,13 @@ export class VpnSession {
     private target?: string
 
     constructor() {
-        this.browser.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
+        this.browser.setPermissionRequestHandler((_contents, _permission, callback) => {
+            callback(false)
+        })
         this.browser.setPermissionCheckHandler(() => false)
-        this.browser.on('will-download', event => event.preventDefault())
+        this.browser.on('will-download', event => {
+            event.preventDefault()
+        })
         this.browser.webRequest.onBeforeRequest((info, callback) => {
             const interactive = this.window && !this.window.isDestroyed() &&
                 info.webContentsId === this.window.webContents.id && loginAllowed(info.url, this.target)
@@ -80,15 +84,23 @@ export class VpnSession {
                     if (message) reject(new CampusVpnError(message))
                     else resolve()
                 }
-                const cancel = () => finish('已取消学校认证。')
-                const timer = setTimeout(() => finish('学校认证超时，请重新登录。'), 5 * 60_000)
+                const cancel = () => {
+                    finish('已取消学校认证。')
+                }
+                const timer = setTimeout(() => {
+                    finish('学校认证超时，请重新登录。')
+                }, 5 * 60_000)
                 signal.addEventListener('abort', cancel, {once: true})
                 parent?.once('closed', cancel)
                 win.once('closed', cancel)
-                win.on('page-title-updated', event => event.preventDefault())
+                win.on('page-title-updated', event => {
+                    event.preventDefault()
+                })
                 const contents = win.webContents
                 contents.setWindowOpenHandler(() => ({action: 'deny'}))
-                contents.on('render-process-gone', () => finish('学校认证窗口异常关闭。'))
+                contents.on('render-process-gone', () => {
+                    finish('学校认证窗口异常关闭。')
+                })
                 contents.on('will-frame-navigate', event => {
                     if (loginAllowed(event.url, service?.base)) return
                     event.preventDefault()

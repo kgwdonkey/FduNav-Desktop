@@ -31,6 +31,36 @@ interface Route {
     channel?: 'direct' | 'vpn'
 }
 
+function communityRequest(url: string, init: RequestInit) {
+    const method = init.method ?? 'GET'
+    const target = communityTarget(url, method)
+    const authorization = new Headers(init.headers).get('authorization')
+    const invalid = '不支持的旦挞请求。'
+    if (!target || (method !== 'GET' && method !== 'POST')) throw new CampusVpnError(invalid)
+    const request: VpnRequest = {method, signal: init.signal ?? undefined}
+    if (url === 'https://auth.fduhole.com/api/login') {
+        if (authorization || typeof init.body !== 'string' || init.body.length > 16384) throw new CampusVpnError(invalid)
+        request.body = init.body
+        request.headers = {'content-type': 'application/json'}
+    } else {
+        if (!authorization || init.body != null) throw new CampusVpnError(invalid)
+        request.communityAuthorization = authorization
+    }
+    return {target, request}
+}
+
+function checkedTarget(url: string, init: CampusRequest) {
+    const target = vpnTarget(url)
+    const method = init.method ?? 'GET'
+    if (!target || !['GET', 'POST'].includes(method) || (target.classroom && method !== 'GET') ||
+        (init.body !== undefined && (method !== 'POST' || typeof init.body !== 'string' || Buffer.byteLength(init.body) > 1048576))) {
+        throw new CampusVpnError('未获准的校园服务请求。')
+    }
+    return {...target, method, url}
+}
+
+type Target = ReturnType<typeof checkedTarget>
+
 export class CampusVpn {
     private readonly accounts: Pick<AccountService, 'getState' | 'sessionEvents'>
     private owner: string | null = null
@@ -94,7 +124,7 @@ export class CampusVpn {
 
     async setMode(mode: CampusVpnMode, community?: boolean) {
         if (mode === 'off') return this.logout()
-        if (mode !== 'auto' && mode !== 'force') throw new CampusVpnError('无效的 WebVPN 模式。')
+        if (!['auto', 'force'].includes(mode)) throw new CampusVpnError('无效的 WebVPN 模式。')
         this.sync()
         if (!this.owner) throw new CampusVpnError('请先登录复旦账号。')
         if (this.state.pending) throw new CampusVpnError('请等待学校认证或检测结束。')
@@ -119,20 +149,8 @@ export class CampusVpn {
         const state = this.state
         if (!state.community) return direct()
         if (!this.current || !state.connected) throw new CampusVpnError(loginRequired)
-        const method = init.method ?? 'GET'
-        const target = communityTarget(url, method)
-        const headers = new Headers(init.headers)
-        const login = url === 'https://auth.fduhole.com/api/login'
-        const auth = headers.get('authorization')
-        if (!target || (method !== 'GET' && method !== 'POST') ||
-            (login ? !!auth || typeof init.body !== 'string' || init.body.length > 16384 : !auth || init.body != null)) {
-            throw new CampusVpnError('不支持的旦挞请求。')
-        }
-        const reply = await this.current.read(target, {
-            method, signal: init.signal ?? undefined,
-            ...(login ? {body: init.body as string, headers: {'content-type': 'application/json'}} :
-                {communityAuthorization: auth!})
-        })
+        const {target, request} = communityRequest(url, init)
+        const reply = await this.current.read(target, request)
         this.ensure(state)
         if ('redirect' in reply) {
             if (isVpnLogin(reply.redirect) || portalPage(reply.redirect)) throw this.expired()
@@ -146,6 +164,18 @@ export class CampusVpn {
         return this.verify(false)
     }
 
+    private async verifySession(state: CampusVpnState, interactive: boolean, parent?: BrowserWindow) {
+        if (interactive) this.current = new VpnSession()
+        const ses = this.current
+        if (!ses) throw new CampusVpnError(loginRequired)
+        if (interactive) await ses.authenticate(parent)
+        this.ensure(state)
+        const valid = await ses.verify()
+        this.ensure(state)
+        if (!valid && interactive) throw new CampusVpnError('未确认 WebVPN 登录，请在学校窗口重新完成认证。')
+        return valid
+    }
+
     private async verify(interactive: boolean, parent?: BrowserWindow) {
         this.sync()
         if (!this.owner) throw new CampusVpnError('请先登录复旦账号。')
@@ -157,18 +187,12 @@ export class CampusVpn {
         state.pending = true
         state.error = ''
         try {
-            if (interactive) this.current = new VpnSession()
-            const ses = this.current
-            if (!ses) throw new CampusVpnError(loginRequired)
-            if (interactive) await ses.authenticate(parent)
+            const valid = await this.verifySession(state, interactive, parent)
             this.ensure(state)
-            const valid = await ses.verify()
-            this.ensure(state)
-            if (!valid && !interactive) {
+            if (!valid) {
                 this.expired()
                 return this.getState()
             }
-            if (!valid) throw new CampusVpnError('未确认 WebVPN 登录，请在学校窗口重新完成认证。')
             state.connected = true
         } catch (error) {
             this.ensure(state)
@@ -213,60 +237,72 @@ export class CampusVpn {
         return (url: string, init: CampusRequest, direct: () => Promise<Response>) => this.send(route, url, init, direct)
     }
 
-    private async send(route: Route, url: string, init: CampusRequest, direct: () => Promise<Response>) {
-        const target = vpnTarget(url)
-        const method = init.method ?? 'GET'
-        if (!target || (method !== 'GET' && method !== 'POST') || (target.classroom && method !== 'GET') ||
-            (init.body !== undefined && (method !== 'POST' || typeof init.body !== 'string' || Buffer.byteLength(init.body) > 1048576))) {
-            throw new CampusVpnError('未获准的校园服务请求。')
+    private async tryDirect(route: Route, target: Target, init: CampusRequest, direct: () => Promise<Response>) {
+        const {state} = route
+        const canDirect = state.mode === 'off' || (state.mode === 'auto' && !init.campusOnly && !target.classroom)
+        if (route.channel === 'direct' && !canDirect) throw new CampusVpnError(sessionChanged)
+        if (!canDirect || route.channel === 'vpn') return
+        try {
+            const response = await direct()
+            this.ensure(state)
+            init.signal?.throwIfAborted()
+            route.channel = 'direct'
+            return response
+        } catch (error) {
+            this.ensure(state)
+            init.signal?.throwIfAborted()
+            if (route.channel || state.mode !== 'auto' || !connectionFailed(error)) throw error
         }
+    }
+
+    private loginRedirect(target: Target, location: string) {
+        if (isVpnLogin(location) || portalPage(location)) throw this.expired()
+        if (target.url === busLists && busLoginRedirect(location, target.base)) return target.href
+        if (isIdentity(location)) return location
+        if (target.url !== busLists && location.startsWith(target.base) && /\/(?:login|sso|auth)(?:[\/?#.]|$)/i.test(location)) {
+            return location
+        }
+        throw new CampusVpnError('已拦截未获准的校园服务跳转。')
+    }
+
+    private async readService(ses: VpnSession, state: CampusVpnState, target: Target, init: CampusRequest) {
+        let result = await ses.read(target.href, init)
+        if (target.method === 'GET' && 'redirect' in result && target.url === 'https://ecard.fudan.edu.cn/epay' &&
+            [target.base + 'epay/', target.base + 'epay/myepay/index'].includes(result.redirect)) {
+            this.ensure(state)
+            result = await ses.read(result.redirect, init)
+        }
+        this.ensure(state)
+        init.signal?.throwIfAborted()
+        if ('redirect' in result) return this.loginRedirect(target, result.redirect)
+        if (result.portalLogin) throw this.expired()
+        if (result.signIn || result.response.status === 401) return serviceLogin(target.href, target.base)
+        return result.response
+    }
+
+    private async send(route: Route, url: string, init: CampusRequest, direct: () => Promise<Response>) {
+        const target = checkedTarget(url, init)
         const {state} = route
         this.ensure(state)
         init.signal?.throwIfAborted()
-        const canDirect = state.mode === 'off' || (state.mode === 'auto' && !init.campusOnly && !target.classroom)
-        if (route.channel === 'direct' && !canDirect) throw new CampusVpnError(sessionChanged)
-        if (canDirect && route.channel !== 'vpn') {
-            try {
-                const response = await direct()
-                this.ensure(state)
-                init.signal?.throwIfAborted()
-                route.channel = 'direct'
-                return response
-            } catch (error) {
-                this.ensure(state)
-                init.signal?.throwIfAborted()
-                if (route.channel || state.mode !== 'auto' || !connectionFailed(error)) throw error
-            }
-        }
+        const response = await this.tryDirect(route, target, init, direct)
+        this.ensure(state)
+        init.signal?.throwIfAborted()
+        if (response) return response
         const ses = this.current
         if (!ses || !state.connected) throw new CampusVpnError(state.error || loginRequired)
         for (let attempt = 0; attempt < 2; attempt++) {
-            let result = await ses.read(target.href, init)
-            if (method === 'GET' && 'redirect' in result && url === 'https://ecard.fudan.edu.cn/epay' &&
-                [target.base + 'epay/', target.base + 'epay/myepay/index'].includes(result.redirect)) {
-                this.ensure(state)
-                result = await ses.read(result.redirect, init)
-            }
+            const result = await this.readService(ses, state, target, init)
             this.ensure(state)
             init.signal?.throwIfAborted()
-            let loginUrl = serviceLogin(target.href, target.base)
-            if ('redirect' in result) {
-                if (isVpnLogin(result.redirect) || portalPage(result.redirect)) throw this.expired()
-                if (url === busLists && busLoginRedirect(result.redirect, target.base)) loginUrl = target.href
-                else if (isIdentity(result.redirect)) loginUrl = result.redirect
-                else if (url !== busLists && result.redirect.startsWith(target.base) && /\/(?:login|sso|auth)(?:[\/?#.]|$)/i.test(result.redirect)) {
-                    loginUrl = result.redirect
-                } else throw new CampusVpnError('已拦截未获准的校园服务跳转。')
-            } else if (result.portalLogin) {
-                throw this.expired()
-            } else if (!result.signIn && result.response.status !== 401) {
+            if (typeof result !== 'string') {
                 route.channel = 'vpn'
-                return result.response
+                return result
             }
             if (target.classroom || attempt || !init.parent || init.parent.isDestroyed() || state.pending) break
             state.pending = true
             try {
-                await ses.authenticate(init.parent, {url: loginUrl, base: target.base, signal: init.signal})
+                await ses.authenticate(init.parent, {url: result, base: target.base, signal: init.signal})
                 this.ensure(state)
                 if (url === 'https://ecard.fudan.edu.cn/epay/consume/query') {
                     throw new CampusVpnError('校园卡已重新验证，请重新查询消费记录。')

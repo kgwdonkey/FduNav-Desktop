@@ -51,6 +51,53 @@ export function createPluginAccess(accounts: AccountService, forum: CampusAuthSe
             }
         }
     }
+    async function manageConnection(manifest: PluginManifest, parent: BrowserWindow | null, input: unknown) {
+        if (manifest.apiVersion !== 2 || !manifest.campusAccess?.includes('vpn') ||
+            !parent || parent.isDestroyed()) throw new Error('请在已声明校园网连接管理权限的插件窗口操作。')
+        const command = input as Partial<import('../shared/plugin-access').CampusVpnCommand> | null
+        if (command?.action === 'status') return accounts.vpn.getState()
+        const account = accounts.getState()
+        if (!account.username || account.status !== 'signed-in') throw new Error('请先登录复旦账号。')
+        if (vpnOwner && vpnOwner !== manifest) throw new Error('已有其他插件管理校园网连接。')
+        if (command?.action === 'community' && typeof command.enabled === 'boolean' && vpnOwner === manifest) {
+            return accounts.vpn.setCommunity(command.enabled)
+        }
+        if (command?.action === 'mode' && command.mode && ['off', 'auto', 'force'].includes(command.mode)) {
+            vpnOwner = manifest
+            try {
+                return await accounts.vpn.setMode(command.mode, command.community)
+            } finally {
+                if (accounts.vpn.getState().mode === 'off' && vpnOwner === manifest) vpnOwner = undefined
+            }
+        }
+        if (command?.action === 'mode') throw new Error('校园网连接操作无效。')
+        if (vpnOwner !== manifest) throw new Error('请先选择校园网连接方式。')
+        try {
+            switch (command?.action) {
+                case 'login': return await accounts.vpn.login(parent)
+                case 'check': return await accounts.vpn.check()
+                case 'logout': return await accounts.vpn.logout()
+                default: throw new Error('校园网连接操作无效。')
+            }
+        } finally {
+            if (accounts.vpn.getState().mode === 'off' && vpnOwner === manifest) vpnOwner = undefined
+        }
+    }
+
+    function campusRead(manifest: PluginManifest, parent: BrowserWindow | null, req: ExternalRequest, signal: AbortSignal) {
+        if (manifest.apiVersion !== 2 || !manifest.campusAccess?.includes('read') ||
+            !parent || parent.isDestroyed()) throw new Error('未授权校园只读查询。')
+        const account = accounts.getState()
+        if (!account.username || account.status !== 'signed-in') throw new Error('请先登录复旦账号。')
+        let entry = readers.get(manifest.id)
+        if (!entry || entry.manifest !== manifest) {
+            entry?.reader.dispose()
+            entry = {manifest, reader: new CampusReader(accounts)}
+            readers.set(manifest.id, entry)
+        }
+        return withinDeadline(entry.reader.query(req, parent, signal), signal)
+    }
+
     accounts.sessionEvents.on('change', invalidate)
     return {
         async dispose() {
@@ -99,29 +146,9 @@ export function createPluginAccess(accounts: AccountService, forum: CampusAuthSe
             }
 
             if (action === 'campus.vpn') {
-                if (manifest.apiVersion !== 2 || !manifest.campusAccess?.includes('vpn') ||
-                    !parent || parent.isDestroyed()) throw new Error('请在已声明校园网连接管理权限的插件窗口操作。')
-                const command = input as Partial<import('../shared/plugin-access').CampusVpnCommand> | undefined
-                if (command?.action === 'status') return accounts.vpn.getState()
-                if (!account.username || account.status !== 'signed-in') throw new Error('请先登录复旦账号。')
-                if (vpnOwner && vpnOwner !== manifest) throw new Error('已有其他插件管理校园网连接。')
-                if (command?.action === 'community' && typeof command.enabled === 'boolean' && vpnOwner === manifest) {
-                    return accounts.vpn.setCommunity(command.enabled)
-                }
-                if (!command || !['mode', 'login', 'check', 'logout'].includes(command.action ?? '') ||
-                    command.action === 'mode' && !['off', 'auto', 'force'].includes(command.mode ?? '')) {
-                    throw new Error('校园网连接操作无效。')
-                }
-                vpnOwner = manifest
-                try {
-                    const result = command.action === 'mode' && command.mode ? await accounts.vpn.setMode(command.mode, command.community)
-                        : command.action === 'login' ? await accounts.vpn.login(parent)
-                            : command.action === 'check' ? await accounts.vpn.check() : await accounts.vpn.logout()
-                    check()
-                    return result
-                } finally {
-                    if (accounts.vpn.getState().mode === 'off' && vpnOwner === manifest) vpnOwner = undefined
-                }
+                const result = await manageConnection(manifest, parent, input)
+                check()
+                return result
             }
             if (action === 'auth.status') {
                 if (input !== 'fudan-uis' && input !== 'campus-forum') throw new Error('身份源无效')
@@ -221,16 +248,7 @@ export function createPluginAccess(accounts: AccountService, forum: CampusAuthSe
             const signal = controller.signal
             try {
                 if (req.campus !== undefined) {
-                    if (manifest.apiVersion !== 2 || !manifest.campusAccess?.includes('read') ||
-                        !parent || parent.isDestroyed()) throw new Error('未授权校园只读查询。')
-                    if (!account.username || account.status !== 'signed-in') throw new Error('请先登录复旦账号。')
-                    let entry = readers.get(id)
-                    if (!entry || entry.manifest !== manifest) {
-                        entry?.reader.dispose()
-                        entry = {manifest, reader: new CampusReader(accounts)}
-                        readers.set(id, entry)
-                    }
-                    const result = await withinDeadline(entry.reader.query(req, parent, signal), signal)
+                    const result = await campusRead(manifest, parent, req, signal)
                     check()
                     return result
                 }
