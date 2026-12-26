@@ -55,6 +55,9 @@ export function registerCalendarHandlers(db: AppDatabase, accounts: AccountServi
     })
     handle('calendar:remove', remove)
 
+    let examSyncId = 0
+    let appliedExamSyncId = 0
+
     async function syncExams(): Promise<Result<{
         added: number;
         updated: number;
@@ -64,7 +67,9 @@ export function registerCalendarHandlers(db: AppDatabase, accounts: AccountServi
         try {
             const account = accounts.getState()
             if (account.status !== 'signed-in' || !account.username) throw new AuthError('请先登录账号。')
+            const requestId = ++examSyncId
             const html = await accounts.readExamPage()
+            if (requestId < appliedExamSyncId) throw new AuthError('最新的考试安排已同步，已忽略较早的结果。')
             if (!html) throw new AuthError('无法读取考试安排，请重新登录教务系统。')
             const schedule = parseExamPage(html)
             if (!schedule.exams.length && !schedule.completeTerm) throw new AuthError('未识别到考试安排，请确认教务系统页面可访问。')
@@ -81,6 +86,7 @@ export function registerCalendarHandlers(db: AppDatabase, accounts: AccountServi
                 for (const id of result.removed) remove(username, id)
                 return result
             })
+            appliedExamSyncId = requestId
             return {
                 ok: true,
                 data: {
