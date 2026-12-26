@@ -71,7 +71,7 @@ export function registerCalendarHandlers(db: AppDatabase, accounts: AccountServi
             const username = account.username, current = accounts.getState()
             if (current.status !== 'signed-in' || current.username !== username || current.lastLogin !== account.lastLogin) throw new AuthError('账号已变化，请重新同步考试。')
             const changes = db.transaction(() => {
-                const result = reconcileExams(schedule, db.getCalendarEvents(username))
+                const result = reconcileExams(schedule, db.getCalendarEvents(username), db.getCalendarDefaultReminder())
                 for (const item of [...result.added, ...result.updated]) {
                     db.saveCalendarEvent(username, item)
                     db.afterCommit(() => {

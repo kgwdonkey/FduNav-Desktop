@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto'
 import {load} from 'cheerio'
 import type {CalendarEvent} from '../shared/calendar.ts'
+import type {CalendarReminderMinutes} from '../shared/calendar-reminders'
 import {validDate} from '../shared/timetable.ts'
 
 export interface ParsedExam {
@@ -94,7 +95,7 @@ function examId(exam: ParsedExam): string {
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
 }
 
-export function examEvent(exam: ParsedExam): CalendarEvent {
+export function examEvent(exam: ParsedExam, reminderMinutes: CalendarReminderMinutes): CalendarEvent {
     const notes = [exam.seat, '考试日程自动导入'].filter(Boolean).join('\n')
     return {
         id: examId(exam),
@@ -104,16 +105,17 @@ export function examEvent(exam: ParsedExam): CalendarEvent {
         startTime: exam.startTime,
         endTime: exam.endTime,
         allDay: false,
-        reminderMinutes: 30,
+        reminderMinutes,
         location: exam.location,
         notes,
         exam: {course: exam.course, term: exam.term, sourceId: exam.sourceId, notes}
     }
 }
 
-export function reconcileExams({exams, completeTerm}: ReturnType<typeof parseExamPage>, existing: CalendarEvent[]) {
+export function reconcileExams({exams, completeTerm}: ReturnType<typeof parseExamPage>, existing: CalendarEvent[],
+                               reminderMinutes: CalendarReminderMinutes) {
     const added: CalendarEvent[] = [], updated: CalendarEvent[] = [], removed: string[] = []
-    const pending = exams.map(exam => ({exam, item: examEvent(exam), match: undefined as CalendarEvent | undefined}))
+    const pending = exams.map(exam => ({exam, item: examEvent(exam, reminderMinutes), match: undefined as CalendarEvent | undefined}))
     const used = new Set<string>()
     const ambiguous = () => new Error('同一课程存在多条无法区分的考试安排，请核对教务系统。')
     if (new Set(pending.map(row => row.item.id)).size !== pending.length) throw ambiguous()
