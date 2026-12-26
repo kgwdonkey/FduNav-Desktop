@@ -339,7 +339,14 @@ export function registerNoticeHandlers(db: AppDatabase, accounts: AccountService
 
     async function loadList(force: boolean) {
         requireReady()
-        if (force) await refreshNotices()
+        if (force) {
+            const account = db.getAccount()
+            await refreshNotices()
+            const current = db.getAccount()
+            if (!account || current?.username !== account.username || current.last_login !== account.last_login) {
+                throw new AuthError('账号已变化，请重新刷新通知。')
+            }
+        }
         return listNotices()
     }
 
