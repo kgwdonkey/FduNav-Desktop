@@ -233,16 +233,21 @@ export class MailClient {
     }
 
     async releaseDraft(id: string): Promise<MailDraft> {
-        const owner = this.accounts.owner(), draft = await this.drafts.get(id)
-        if (draft.sendRequestId && this.sending.has(owner + ':' + draft.sendRequestId)) throw new MailError('transient', '邮件仍在发送，请等待结果。')
-        if (draft.sendRequestId) {
-            const receipt = await this.drafts.receipt(owner, draft.sendRequestId)
-            if (receipt?.state === 'sent') throw new MailError('forbidden', '发信服务器已接受这封邮件，请查看已发送邮件。')
+        const owner = this.accounts.owner(), unlock = this.drafts.lock(owner, id)
+        try {
+            const draft = await this.drafts.get(id)
+            if (draft.sendRequestId) {
+                if (this.sending.has(owner + ':' + draft.sendRequestId)) throw new MailError('transient', '邮件仍在发送，请等待结果。')
+                const receipt = await this.drafts.receipt(owner, draft.sendRequestId)
+                if (receipt?.state === 'sent') throw new MailError('forbidden', '发信服务器已接受这封邮件，请查看已发送邮件。')
+            }
+            delete draft.sendState
+            delete draft.sendRequestId
+            await this.drafts.save(draft, owner)
+            return draft
+        } finally {
+            unlock()
         }
-        delete draft.sendState;
-        delete draft.sendRequestId
-        await this.drafts.save(draft, true)
-        return draft
     }
 
     async send(raw: { draft: MailDraft; requestId: string } | null): Promise<MailSendResult> {
@@ -251,8 +256,9 @@ export class MailClient {
         if (!checked.ok) throw new MailError('invalid_args', checked.error)
         const draft = checked.data, owner = this.accounts.owner(), key = owner + ':' + raw.requestId
         if (this.sending.has(key)) throw new MailError('transient', '这封邮件正在发送，请勿重复操作。')
-        this.sending.add(key)
         const fingerprint = this.drafts.fingerprint(draft)
+        const unlock = this.drafts.lock(owner, draft.id)
+        this.sending.add(key)
         let deliveryResult: MailSendResult | undefined
         try {
             try {
@@ -265,7 +271,7 @@ export class MailClient {
             if (receipt && receipt.fingerprint !== fingerprint) throw new MailError('invalid_args', '发送内容已变化，请重新打开草稿后发送。')
             if (receipt?.state === 'sent' && receipt.result) {
                 try {
-                    if (this.drafts.fingerprint(await this.drafts.get(draft.id)) === fingerprint) this.drafts.remove(draft.id)
+                    if (this.drafts.fingerprint(await this.drafts.get(draft.id)) === fingerprint) this.drafts.remove(draft.id, owner)
                 } catch (error) {
                     if (!(error instanceof MailError) || error.code !== 'not_found') throw error
                 }
@@ -279,7 +285,7 @@ export class MailClient {
             return await this.accounts.withAccount(owner, draft.accountId, false, async (account, signal) => {
                 if (!account.smtp) throw new MailError('forbidden', '请先为这个账号配置 SMTP 发信服务器。')
                 const prepared = await prepareMailMessage(account, draft, raw.requestId)
-                await this.drafts.save({...draft, sendState: 'unknown', sendRequestId: raw.requestId}, true)
+                await this.drafts.save({...draft, sendState: 'unknown', sendRequestId: raw.requestId}, owner)
                 await this.drafts.saveReceipt(owner, raw.requestId, {fingerprint, state: 'pending'})
                 let delivered: Awaited<ReturnType<typeof deliverMail>>
                 try {
@@ -301,7 +307,7 @@ export class MailClient {
                         const unlocked = {...draft};
                         delete unlocked.sendState;
                         delete unlocked.sendRequestId
-                        await this.drafts.save(unlocked, true)
+                        await this.drafts.save(unlocked, owner)
                         throw error
                     }
                     return result
@@ -313,8 +319,7 @@ export class MailClient {
                 }
                 deliveryResult = result
                 await this.drafts.saveReceipt(owner, raw.requestId, {fingerprint, state: 'sent', result})
-                this.accounts.owner(owner);
-                this.drafts.remove(draft.id)
+                this.drafts.remove(draft.id, owner)
                 try {
                     await this.imap(owner, account.id, false, async (client, stored) => {
                         const folders = await this.listFolders(client, stored),
@@ -336,6 +341,7 @@ export class MailClient {
             return deliveryResult
         } finally {
             this.sending.delete(key)
+            unlock()
         }
     }
 
