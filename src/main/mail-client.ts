@@ -259,34 +259,44 @@ export class MailClient {
         const fingerprint = this.drafts.fingerprint(draft)
         const unlock = this.drafts.lock(owner, draft.id)
         this.sending.add(key)
+        try {
+            const previous = await this.previousDelivery(owner, draft, raw.requestId, fingerprint)
+            if (previous) return previous
+            return await this.submitDraft(owner, draft, raw.requestId, fingerprint)
+        } finally {
+            this.sending.delete(key)
+            unlock()
+        }
+    }
+
+    private async previousDelivery(owner: string, draft: MailDraft, requestId: string, fingerprint: string): Promise<MailSendResult | undefined> {
+        let existing: MailDraft | undefined
+        try {
+            existing = await this.drafts.get(draft.id)
+            if (existing.sendState && existing.sendRequestId !== requestId) throw new MailError('forbidden', '这封草稿的发送结果尚未确认，请先核对已发送邮件。')
+        } catch (error) {
+            if (!(error instanceof MailError) || error.code !== 'not_found') throw error
+        }
+        const receipt = await this.drafts.receipt(owner, requestId)
+        if (!receipt) return
+        if (receipt.fingerprint !== fingerprint) throw new MailError('invalid_args', '发送内容已变化，请重新打开草稿后发送。')
+        if (receipt.state === 'failed') return
+        if (receipt.state === 'sent' && existing && this.drafts.fingerprint(existing) === fingerprint) this.drafts.remove(draft.id, owner)
+        return receipt.result ?? {
+            status: 'unknown',
+            message: '上次发送结果尚未确认，请先检查“已发送”，不要重复发送。',
+            messageId: null
+        }
+    }
+
+    private async submitDraft(owner: string, draft: MailDraft, requestId: string, fingerprint: string): Promise<MailSendResult> {
         let deliveryResult: MailSendResult | undefined
         try {
-            try {
-                const existing = await this.drafts.get(draft.id)
-                if (existing.sendState && existing.sendRequestId !== raw.requestId) throw new MailError('forbidden', '这封草稿的发送结果尚未确认，请先核对已发送邮件。')
-            } catch (error) {
-                if (!(error instanceof MailError) || error.code !== 'not_found') throw error
-            }
-            const receipt = await this.drafts.receipt(owner, raw.requestId)
-            if (receipt && receipt.fingerprint !== fingerprint) throw new MailError('invalid_args', '发送内容已变化，请重新打开草稿后发送。')
-            if (receipt?.state === 'sent' && receipt.result) {
-                try {
-                    if (this.drafts.fingerprint(await this.drafts.get(draft.id)) === fingerprint) this.drafts.remove(draft.id, owner)
-                } catch (error) {
-                    if (!(error instanceof MailError) || error.code !== 'not_found') throw error
-                }
-                return receipt.result
-            }
-            if (receipt && receipt.state !== 'failed') return receipt.result ?? {
-                status: 'unknown',
-                message: '上次发送结果尚未确认，请先检查“已发送”，不要重复发送。',
-                messageId: null
-            }
             return await this.accounts.withAccount(owner, draft.accountId, false, async (account, signal) => {
                 if (!account.smtp) throw new MailError('forbidden', '请先为这个账号配置 SMTP 发信服务器。')
-                const prepared = await prepareMailMessage(account, draft, raw.requestId)
-                await this.drafts.save({...draft, sendState: 'unknown', sendRequestId: raw.requestId}, owner)
-                await this.drafts.saveReceipt(owner, raw.requestId, {fingerprint, state: 'pending'})
+                const prepared = await prepareMailMessage(account, draft, requestId)
+                await this.drafts.save({...draft, sendState: 'unknown', sendRequestId: requestId}, owner)
+                await this.drafts.saveReceipt(owner, requestId, {fingerprint, state: 'pending'})
                 let delivered: Awaited<ReturnType<typeof deliverMail>>
                 try {
                     this.accounts.owner(owner)
@@ -299,7 +309,7 @@ export class MailClient {
                         messageId: prepared.messageId
                     }
                     if (!known) deliveryResult = result
-                    await this.drafts.saveReceipt(owner, raw.requestId, {
+                    await this.drafts.saveReceipt(owner, requestId, {
                         fingerprint,
                         state: known ? 'failed' : 'unknown',
                         result
@@ -319,31 +329,31 @@ export class MailClient {
                     messageId: prepared.messageId
                 }
                 deliveryResult = result
-                await this.drafts.saveReceipt(owner, raw.requestId, {fingerprint, state: 'sent', result})
+                await this.drafts.saveReceipt(owner, requestId, {fingerprint, state: 'sent', result})
                 this.drafts.remove(draft.id, owner)
                 try {
-                    await this.imap(owner, account.id, false, async (client, stored) => {
-                        const folders = await this.listFolders(client, stored),
-                            sent = this.chooseFolders(folders, 'sent').at(0)
-                        if (!sent) throw new Error()
-                        await client.mailboxOpen(sent.path, {readOnly: true})
-                        const copies = await client.search({header: {'Message-ID': prepared.messageId}}, {uid: true})
-                        if (!copies || (!copies.length && !await client.append(sent.path, prepared.raw, ['\\Seen']))) throw new Error()
-                    })
+                    await this.confirmSentCopy(owner, account.id, prepared)
                 } catch {
                     result.message += ' 已发送副本未能确认，请在官方邮箱核对。'
                 }
-                await this.drafts.saveReceipt(owner, raw.requestId, {fingerprint, state: 'sent', result})
+                await this.drafts.saveReceipt(owner, requestId, {fingerprint, state: 'sent', result})
                 return result
             })
         } catch (error) {
             if (!deliveryResult) throw error
             this.accounts.owner(owner)
             return deliveryResult
-        } finally {
-            this.sending.delete(key)
-            unlock()
         }
+    }
+
+    private async confirmSentCopy(owner: string, accountId: string, prepared: Awaited<ReturnType<typeof prepareMailMessage>>) {
+        await this.imap(owner, accountId, false, async (client, stored) => {
+            const folders = await this.listFolders(client, stored), sent = this.chooseFolders(folders, 'sent').at(0)
+            if (!sent) throw new Error()
+            await client.mailboxOpen(sent.path, {readOnly: true})
+            const copies = await client.search({header: {'Message-ID': prepared.messageId}}, {uid: true})
+            if (!copies || (!copies.length && !await client.append(sent.path, prepared.raw, ['\\Seen']))) throw new Error()
+        })
     }
 
     private async imap<T>(owner: string, id: string, agent: boolean,
