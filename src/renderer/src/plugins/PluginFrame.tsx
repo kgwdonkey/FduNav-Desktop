@@ -170,6 +170,8 @@ export function PluginFrame(props: Props) {
             if (method === 'dialog' && action === 'save' && extra !== undefined && !visibleFrame(frame.current)) {
                 throw new Error('当前插件页面无法保存文件。')
             }
+            if (method === 'session' && action === 'campus.vpn' && (input as {action?: string} | null)?.action !== 'status' &&
+                !visibleFrame(frame.current)) throw new Error('请在可见的插件页面操作校园网连接。')
             if (method !== 'ui') {
                 const forward = (method: string, args: unknown[]) => bridge.request({
                     pluginId: manifest.id,

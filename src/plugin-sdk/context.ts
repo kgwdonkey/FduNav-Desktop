@@ -155,6 +155,8 @@ export function createContext(manifest: PluginManifest, connection: Pick<PluginC
             cancel: (taskId: string) => host.tasks.cancel({pluginId: id, taskId})
         },
         sessions: {
+            campusVpn: (input: import('../shared/plugin-access').CampusVpnCommand) =>
+                request<import('../shared/plugin-access').CampusVpnState>('session', 'campus.vpn', input),
             status: (provider: IdentityProvider) => request<{
                 signedIn: boolean;
                 status: string;

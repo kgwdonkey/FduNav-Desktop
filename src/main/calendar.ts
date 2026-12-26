@@ -58,7 +58,7 @@ export function registerCalendarHandlers(db: AppDatabase, accounts: AccountServi
     let examSyncId = 0
     let appliedExamSyncId = 0
 
-    async function syncExams(): Promise<Result<{
+    async function syncExams(parent?: import('electron').BrowserWindow): Promise<Result<{
         added: number;
         updated: number;
         removed: number;
@@ -68,7 +68,7 @@ export function registerCalendarHandlers(db: AppDatabase, accounts: AccountServi
             const account = accounts.getState()
             if (account.status !== 'signed-in' || !account.username) throw new AuthError('请先登录账号。')
             const requestId = ++examSyncId
-            const html = await accounts.readExamPage()
+            const html = await accounts.readExamPage(parent)
             if (requestId < appliedExamSyncId) throw new AuthError('最新的考试安排已同步，已忽略较早的结果。')
             if (!html) throw new AuthError('无法读取考试安排，请重新登录教务系统。')
             const schedule = parseExamPage(html)
@@ -104,7 +104,7 @@ export function registerCalendarHandlers(db: AppDatabase, accounts: AccountServi
         }
     }
 
-    register('calendar:sync-exams', syncExams)
+    register('calendar:sync-exams', event => syncExams(event.window ?? undefined))
 
     function restore(username: string, event: CalendarEvent) {
         if (db.hasCalendarEvent(username, event.id)) throw new AuthError('日程已存在，无法恢复。')

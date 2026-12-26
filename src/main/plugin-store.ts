@@ -246,7 +246,9 @@ export class PluginStore {
                     entry.readme = {repo: document?.repo, market: document?.market}
                 }
                 if (!existing && !replaced) await this.secrets.clear(manifest.id)
-                const consentChanged = !origin?.update || existing?.marketRepo !== origin.repo
+                const grants = (item?: PluginManifest) => item?.apiVersion === 2 ? item.campusAccess ?? [] : []
+                const consentChanged = !origin?.update || existing?.marketRepo !== origin.repo ||
+                    grants(manifest).some(grant => !grants(existing?.manifest).includes(grant))
                 const installed = existing
                     ? this.catalog.installed.map(item => item === existing
                         ? {...entry, enabled: !consentChanged && item.enabled} : item)

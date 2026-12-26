@@ -31,12 +31,18 @@ import {resolveCourseReplay} from './course-replay-browser'
 import {courseReplayLoginUrl, courseReplayUrl} from './course-replay-data'
 import {syncMyFudanPreferences} from './my-fudan-preferences'
 import {publishPreferences} from './message-preferences'
+import {CampusVpn} from './campus-vpn'
+import {CampusVpnError} from './campus-vpn-transport'
+import {readCampusText} from './campus-reader'
+import {parseCampusCardBalance} from './campus-card-parser'
+import {parseSemesters} from './timetable-parser'
 
 const signedOut = (): AccountState => ({username: null, status: 'signed-out', lastLogin: null, message: ''})
 
 export class AccountService {
     readonly sessionEvents = new EventEmitter()
     private state = signedOut()
+    readonly vpn = new CampusVpn(this)
     private jar: CookieJar | null = null
     private target = ''
     private operationTail: Promise<void> = Promise.resolve()
@@ -161,7 +167,31 @@ export class AccountService {
         })
     }
 
+    private async readSchool<T>(url: string, direct: () => Promise<T>, parse: (text: string, link?: string) => T,
+                                parent?: BrowserWindow, campusOnly = false): Promise<T> {
+        if (!this.vpn.accepts(url)) return direct()
+        const generation = this.vpn.generation
+        let local: {value: T} | undefined
+        try {
+            const response = await this.vpn.request(url, {parent, campusOnly, signal: AbortSignal.timeout(120000)}, async () => {
+                local = {value: await direct()}
+                return new Response(null, {status: 204})
+            })
+            if (local) return local.value
+            const text = await readCampusText(response)
+            if (generation !== this.vpn.generation) throw new AuthError('校园连接已切换，请重试。')
+            return parse(text, response.headers.get('link') ?? undefined)
+        } catch (error) {
+            if (error instanceof CampusVpnError) throw new AuthError(error.message)
+            throw error
+        }
+    }
+
     async readNotice(url: string): Promise<string | null> {
+        return this.readSchool(url, () => this.readDirectNotice(url), text => text)
+    }
+
+    private async readDirectNotice(url: string): Promise<string | null> {
         return this.exclusive(async () => {
             const transport = new FudanTransport(this.jar ?? undefined)
             let page = await transport.request(url)
@@ -191,21 +221,41 @@ export class AccountService {
     }
 
     async readPage(url: string): Promise<string | null> {
-        return this.exclusive(async () => {
+        return this.readSchool(url, () => this.exclusive(async () => {
             const page = await new FudanTransport(this.jar ?? undefined).request(url)
             return isAuthUrl(page.url) ? null : page.text
-        })
+        }), text => text)
     }
 
     async readPageWithBrowser(url: string): Promise<string | null> {
+        if (this.vpn.getState().mode === 'force' && this.vpn.accepts(url)) return null
         return readAuthenticatedPage(url, this.jar)
     }
 
-    async readExamPage(): Promise<string | null> {
-        return readExamPageFromBrowser(this.jar)
+    async readExamPage(parent?: BrowserWindow): Promise<string | null> {
+        const mode = this.vpn.getState().mode
+        const generation = this.vpn.generation
+        if (mode !== 'force') {
+            const html = await readExamPageFromBrowser(this.jar)
+            if (generation !== this.vpn.generation) throw new AuthError('校园连接已切换，请重试。')
+            if (html || mode === 'off' || !this.vpn.getState().connected) return html
+        }
+        const base = 'https://fdjwgl.fudan.edu.cn/student/for-std/'
+        const viaVpn = async (path: string) => {
+            if (generation !== this.vpn.generation || !this.vpn.getState().connected) throw new AuthError('请先连接校园 WebVPN。')
+            return this.readSchool(base + path, async () => {
+                throw new AuthError('校园连接已切换。')
+            }, text => text, parent, true)
+        }
+        const semester = parseSemesters(await viaVpn('course-table')).defaultId
+        const details = await viaVpn('course-table/semester/' + semester + '/print-data')
+        const student = JSON.parse(details).studentTableVms?.[0]?.id
+        if (!/^\d{1,16}$/.test(String(student))) throw new AuthError('未识别到当前教务账号。')
+        return viaVpn('exam-arrange/info/' + student)
     }
 
     async readMyFudanPage(): Promise<string | null> {
+        if (this.vpn.getState().mode === 'force') return this.readPage('https://my.fudan.edu.cn/')
         return readMyFudanPageFromBrowser(this.jar)
     }
 
@@ -245,6 +295,11 @@ export class AccountService {
     }
 
     async readCampusCardBalance(interactive: boolean, parent?: BrowserWindow): Promise<string> {
+        return this.readSchool('https://ecard.fudan.edu.cn/epay/myepay/index',
+            () => this.readDirectCard(interactive, parent), parseCampusCardBalance, interactive ? parent : undefined)
+    }
+
+    private async readDirectCard(interactive: boolean, parent?: BrowserWindow): Promise<string> {
         return this.exclusive(async () => {
             if (this.state.status !== 'signed-in' || !this.jar || !this.state.username || !this.state.lastLogin) throw new AuthError('请先登录账号。')
             const result = await readCampusCardWithBrowser(this.jar, interactive, parent)
@@ -263,7 +318,7 @@ export class AccountService {
             const serialized = this.jar.serializeSync()
             if (!serialized) throw new AuthError('无法读取登录会话。')
             let jar = CookieJar.deserializeSync(serialized)
-            const result = await work(async <R>(url: string, parse: (text: string, link?: string) => R): Promise<R> => {
+            const readDirect = async <R>(url: string, parse: (text: string, link?: string) => R): Promise<R> => {
                 let page = await new FudanTransport(jar).request(url)
                 if (isAuthUrl(page.url)) {
                     if (!interactive) throw new AuthError('请点击刷新同步 eLearning，在学校认证窗口完成登录。')
@@ -279,7 +334,14 @@ export class AccountService {
                     throw new AuthError('学校服务会话已失效，请重试。')
                 }
                 return parse(page.text, page.link)
+            }
+            const generation = this.vpn.generation
+            const result = await work((url, parse) => {
+                if (generation !== this.vpn.generation) throw new AuthError('校园连接已切换，请重试。')
+                return this.readSchool(url, () => readDirect(url, parse), parse, interactive ? parent : undefined,
+                    new URL(url).hostname === 'yjsxk.fudan.edu.cn')
             })
+            if (generation !== this.vpn.generation) throw new AuthError('校园连接已切换，请重试。')
             this.db.saveAccount({
                 username: this.state.username, target: this.target, last_login: this.state.lastLogin,
                 cookies: await secureStorage.encrypt(JSON.stringify(jar.serializeSync()))

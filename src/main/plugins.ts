@@ -12,6 +12,7 @@ import {
     type PluginDownloadProgress,
     type PluginManagerTab,
     type PluginRoute,
+    pluginEnableMessage,
     pluginScheme,
     pluginWebLink
 } from '../shared/plugins'
@@ -275,7 +276,13 @@ export async function registerPluginHandlers(register: RegisterBusinessHandler, 
                 ['get', 'set', 'keys', 'delete', 'clear'].includes(input)) {
                 return options.dispatch('plugins:' + key + '-' + input, context, {id, key: extra, value})
             }
-            if (method === 'session' && typeof key === 'string') return success(await access.invoke(id, key, input, event.window))
+            if (method === 'session' && typeof key === 'string') {
+                if (event.source !== 'renderer' && (key === 'campus.vpn' || key === 'net.fetch' &&
+                    (input as {campus?: unknown} | null)?.campus !== undefined)) {
+                    throw new Error('请从插件界面使用校园访问功能。')
+                }
+                return success(await access.invoke(id, key, input, event.window))
+            }
             if (method === 'widget' && typeof key === 'string') return success(await widgets.invoke(id, key, input, event.sender))
             if (method === 'navigate' && typeof key === 'string') return success(navigateMain(key as PluginRoute, id))
             if (method === 'dialog' && event.window) {
@@ -677,7 +684,7 @@ export async function registerPluginHandlers(register: RegisterBusinessHandler, 
             if (!target) throw new Error('找不到该插件。')
             const {response} = await dialog.showMessageBox(event.window, {
                 type: 'question', buttons: ['取消', '启用'], defaultId: 0, cancelId: 0,
-                message: '是否启用' + target.manifest.name + '？'
+                message: pluginEnableMessage(target.manifest)
             })
             if (response !== 1) throw new Error('已取消启用插件。')
         }
@@ -771,6 +778,7 @@ export async function registerPluginHandlers(register: RegisterBusinessHandler, 
         async dispose() {
             hostEvents.off('change', broadcast)
             accounts.sessionEvents.off('change', accountChanged)
+            await access.dispose()
             await runtime.dispose()
             generation.dispose()
             widgets.dispose()

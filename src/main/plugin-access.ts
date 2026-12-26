@@ -12,12 +12,37 @@ import {pickResponseHeaders, responseHeaderNames} from './plugin-headers'
 import {openBrowser} from './plugin-browser'
 import {limitedBody, network, timeout, withinDeadline} from './plugin-network'
 import {createMediaGrant} from './plugin-media'
+import {CampusReader} from './campus-reader'
 
 export function createPluginAccess(accounts: AccountService, forum: CampusAuthService,
                                    current: (id: string) => PluginManifest) {
     const active = new Map<string, { controller: AbortController; check: () => void; parent: BrowserWindow | null }>()
     const windows = new Map<string, Awaited<ReturnType<typeof openBrowser>>>()
+    const readers = new Map<string, {manifest: PluginManifest; reader: CampusReader}>()
+    let vpnOwner: PluginManifest | undefined
+    const revoke = (id: string) => {
+        readers.get(id)?.reader.dispose()
+        readers.delete(id)
+        if (vpnOwner?.id === id) {
+            vpnOwner = undefined
+            void accounts.vpn.logout()
+        }
+    }
+    const sessionKey = () => {
+        const account = accounts.getState()
+        return JSON.stringify([account.username, account.status, account.lastLogin])
+    }
+    let previous = sessionKey()
     const invalidate = () => {
+        const owner = sessionKey()
+        for (const manifest of [...readers.values()].map(item => item.manifest).concat(vpnOwner ?? [])) {
+            try {
+                if (owner !== previous || current(manifest.id) !== manifest) revoke(manifest.id)
+            } catch {
+                revoke(manifest.id)
+            }
+        }
+        previous = owner
         for (const item of active.values()) {
             try {
                 item.check()
@@ -28,7 +53,15 @@ export function createPluginAccess(accounts: AccountService, forum: CampusAuthSe
     }
     accounts.sessionEvents.on('change', invalidate)
     return {
+        async dispose() {
+            accounts.sessionEvents.off('change', invalidate)
+            for (const item of active.values()) item.controller.abort()
+            for (const item of readers.values()) item.reader.dispose()
+            readers.clear()
+            await accounts.vpn.dispose()
+        },
         cancelPlugin(id: string) {
+            revoke(id)
             for (const [key, item] of active) if (key.startsWith(id + ':')) item.controller.abort()
         },
         cancelWindow(parent: BrowserWindow) {
@@ -65,6 +98,31 @@ export function createPluginAccess(accounts: AccountService, forum: CampusAuthSe
                 return win
             }
 
+            if (action === 'campus.vpn') {
+                if (manifest.apiVersion !== 2 || !manifest.campusAccess?.includes('vpn') ||
+                    !parent || parent.isDestroyed()) throw new Error('请在已声明校园网连接管理权限的插件窗口操作。')
+                const command = input as Partial<import('../shared/plugin-access').CampusVpnCommand> | undefined
+                if (command?.action === 'status') return accounts.vpn.getState()
+                if (!account.username || account.status !== 'signed-in') throw new Error('请先登录复旦账号。')
+                if (vpnOwner && vpnOwner !== manifest) throw new Error('已有其他插件管理校园网连接。')
+                if (command?.action === 'community' && typeof command.enabled === 'boolean' && vpnOwner === manifest) {
+                    return accounts.vpn.setCommunity(command.enabled)
+                }
+                if (!command || !['mode', 'login', 'check', 'logout'].includes(command.action ?? '') ||
+                    command.action === 'mode' && !['off', 'auto', 'force'].includes(command.mode ?? '')) {
+                    throw new Error('校园网连接操作无效。')
+                }
+                vpnOwner = manifest
+                try {
+                    const result = command.action === 'mode' && command.mode ? await accounts.vpn.setMode(command.mode, command.community)
+                        : command.action === 'login' ? await accounts.vpn.login(parent)
+                            : command.action === 'check' ? await accounts.vpn.check() : await accounts.vpn.logout()
+                    check()
+                    return result
+                } finally {
+                    if (accounts.vpn.getState().mode === 'off' && vpnOwner === manifest) vpnOwner = undefined
+                }
+            }
             if (action === 'auth.status') {
                 if (input !== 'fudan-uis' && input !== 'campus-forum') throw new Error('身份源无效')
                 if (input === 'fudan-uis') return {
@@ -150,7 +208,7 @@ export function createPluginAccess(accounts: AccountService, forum: CampusAuthSe
             if (auth !== undefined && auth !== 'fudan-uis' && auth !== 'campus-forum') throw new Error('身份源无效')
             const hosts = [new URL(req.url).origin]
             const url = checkedTarget(req.url, hosts)
-            const duration = timeout(req.timeoutMs)
+            const duration = req.campus === true ? timeout(req.timeoutMs, 90000, 180000) : timeout(req.timeoutMs)
             const requestId = req.requestId ?? randomUUID()
             if (typeof requestId !== 'string' || !/^[a-z0-9_-]{1,80}$/i.test(requestId)) throw new Error('请求标识无效')
             const key = id + ':net:' + requestId
@@ -162,6 +220,20 @@ export function createPluginAccess(accounts: AccountService, forum: CampusAuthSe
             const timer = setTimeout(cancel, duration)
             const signal = controller.signal
             try {
+                if (req.campus !== undefined) {
+                    if (manifest.apiVersion !== 2 || !manifest.campusAccess?.includes('read') ||
+                        !parent || parent.isDestroyed()) throw new Error('未授权校园只读查询。')
+                    if (!account.username || account.status !== 'signed-in') throw new Error('请先登录复旦账号。')
+                    let entry = readers.get(id)
+                    if (!entry || entry.manifest !== manifest) {
+                        entry?.reader.dispose()
+                        entry = {manifest, reader: new CampusReader(accounts)}
+                        readers.set(id, entry)
+                    }
+                    const result = await withinDeadline(entry.reader.query(req, parent, signal), signal)
+                    check()
+                    return result
+                }
                 if (req.sessionId !== undefined) {
                     const result = await browserWindow(req.sessionId).read(req, signal)
                     check()

@@ -3,6 +3,7 @@ import type {Result} from '../../../shared/accounts'
 import {
     type InstalledPlugin,
     type MarketState,
+    pluginEnableMessage,
     type PluginDownloadProgress,
     type PluginState,
     type PluginUpdateInfo,
@@ -55,6 +56,8 @@ type PluginTag = { label: string; value?: string }
 function pluginTags(plugin: InstalledPlugin) {
     const {manifest} = plugin
     const tags: PluginTag[] = []
+    if (manifest.apiVersion === 2 && manifest.campusAccess?.includes('read')) tags.push({label: '校园只读查询'})
+    if (manifest.apiVersion === 2 && manifest.campusAccess?.includes('vpn')) tags.push({label: '校园网连接管理'})
     if (manifest.views?.app) tags.push({label: '整窗界面'})
     for (const view of Object.keys(manifest.views ?? {})) {
         if (view !== 'app') tags.push({label: viewLabels[view as PluginView]})
@@ -777,7 +780,7 @@ export function PluginPanel({startupError, initialTab = 'local', managerSequence
         }} onConfirm={confirmUpdate}/>}
         {confirmation && <ConfirmDialog
             title={confirmation.action === 'enable' ? '启用插件' : '卸载插件'}
-            message={confirmation.action === 'enable' ? `是否启用${confirmation.plugin.manifest.name}？`
+            message={confirmation.action === 'enable' ? pluginEnableMessage(confirmation.plugin.manifest)
                 : confirmation.action === 'discard'
                     ? `确认卸载「${confirmation.name}」？将移除安装记录和有效目录中的插件文件，清除关联密钥，保留普通插件数据。`
                     : `是否卸载${confirmation.plugin.manifest.name}？`}

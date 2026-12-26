@@ -108,7 +108,22 @@ export interface PluginSettingLink {
 
 export type PluginManifest = PluginManifestV2 | import('../plugin-sdk/legacy-api').LegacyManifest
 
+export function pluginEnableMessage(manifest: PluginManifest) {
+    const message = '是否启用' + manifest.name + '？'
+    if (manifest.apiVersion !== 2 || !manifest.campusAccess?.length) return message
+    const lines = [message]
+    if (manifest.campusAccess.includes('read')) {
+        lines.push('允许插件使用已登录的复旦账号读取成绩与排名、校园卡流水、寝室用电、空教室、食堂和校车班表。')
+    }
+    if (manifest.campusAccess.includes('vpn')) {
+        lines.push('允许插件管理本应用的校园网连接。连接时若选中旦挞社区，登录信息、认证令牌和社区内容将经过复旦 WebVPN 网关。')
+    }
+    lines.push(manifest.id + ' · ' + manifest.version)
+    return lines.join('\n')
+}
+
 export interface PluginManifestV2 {
+    campusAccess?: ('read' | 'vpn')[]
     main?: string
     dependencies?: Record<string, string>
     apiVersion: typeof pluginApiVersion

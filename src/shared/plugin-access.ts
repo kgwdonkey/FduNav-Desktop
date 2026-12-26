@@ -1,6 +1,21 @@
 export type IdentityProvider = 'fudan-uis' | 'campus-forum'
 
+export type CampusVpnMode = 'off' | 'auto' | 'force'
+
+export interface CampusVpnState {
+    community?: boolean
+    mode: CampusVpnMode
+    connected: boolean
+    pending: boolean
+    checkedAt: number | null
+    error: string
+}
+
+export type CampusVpnCommand = {action: 'status' | 'login' | 'check' | 'logout'} | {action: 'mode'; mode: CampusVpnMode; community?: boolean}
+    | {action: 'community'; enabled: boolean}
+
 export interface ExternalRequest {
+    campus?: true
     url: string
     requestId?: string
     sessionId?: string

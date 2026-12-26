@@ -265,7 +265,7 @@ const ready = app.whenReady().then(async () => {
         }
         const timetable = registerTimetableHandlers(database, accounts, register)
         const card = registerCampusCardHandlers(accounts, register)
-        const library = registerLibraryHandlers(register)
+        const library = registerLibraryHandlers(register, accounts.vpn)
         const weather = registerWeatherHandlers(register)
         const calendar = registerCalendarHandlers(database, accounts, register, showMainWindow)
         const todos = registerTodoHandlers(database, accounts, register, showMainWindow)

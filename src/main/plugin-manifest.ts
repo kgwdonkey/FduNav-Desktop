@@ -118,7 +118,10 @@ export function parsePluginManifest(value: unknown): PluginManifest {
         list: uniqueList
     })
     if (!Object.keys(views).length && !pages.length && !widgets.length && !main) throw new Error('插件需提供界面、页面、组件或后台。')
-    return {...base, apiVersion: pluginApiVersion, main: typeof main === 'string' ? main : undefined}
+    const campusAccess = uniqueList(input.campusAccess, (item): item is 'read' | 'vpn' =>
+        item === 'read' || item === 'vpn', '校园访问权限')
+    return {...base, apiVersion: pluginApiVersion, main: typeof main === 'string' ? main : undefined,
+        ...(campusAccess.length ? {campusAccess} : {})}
 }
 
 export function pluginEntries(manifest: PluginManifest): string[] {

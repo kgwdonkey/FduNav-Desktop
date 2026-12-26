@@ -25,7 +25,7 @@ export function parseLibraryCrowding(value: unknown): LibraryCrowding['items'] {
     })
 }
 
-export function registerLibraryHandlers(register: RegisterBusinessHandler) {
+export function registerLibraryHandlers(register: RegisterBusinessHandler, vpn: import('./campus-vpn').CampusVpn) {
     let cached: LibraryCrowding | null = null
     let pending: Promise<Result<LibraryCrowding>> | null = null
 
@@ -35,10 +35,12 @@ export function registerLibraryHandlers(register: RegisterBusinessHandler) {
         if (!refresh && cached && Date.now() - Date.parse(cached.updatedAt) < 60_000) return {ok: true, data: cached}
         pending = (async (): Promise<Result<LibraryCrowding>> => {
             try {
-                const response = await fetch(endpoint, {
+                const response = await vpn.request(endpoint, {
+                    method: 'POST', headers: {Accept: 'application/json'}, signal: AbortSignal.timeout(45000)
+                }, () => fetch(endpoint, {
                     method: 'POST', credentials: 'omit', redirect: 'error', cache: 'no-store',
                     headers: {Accept: 'application/json'}, signal: AbortSignal.timeout(15_000),
-                })
+                }))
                 if (!response.ok) return {ok: false, error: `图书馆服务返回 HTTP ${response.status}，请稍后重试。`}
                 const items = parseLibraryCrowding(await response.json())
                 cached = {items, updatedAt: new Date().toISOString()}

@@ -139,7 +139,7 @@ export class FudanTransport implements Transport {
                 }
             } catch (error) {
                 if (error instanceof AuthError) throw error
-                if (payload || attempt === 2 || this.signal.aborted) throw new AuthError('连接学校服务失败或超时，请检查网络后重试。')
+                if (payload || attempt === 2 || this.signal.aborted) throw new AuthError('连接学校服务失败或超时，请检查网络后重试。', {cause: error})
             }
             await delay(500 * (attempt + 1), undefined, {signal: this.signal}).catch(() => {
                 throw new AuthError('登录超时，请重试。')

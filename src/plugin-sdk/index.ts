@@ -42,6 +42,7 @@ export type {WidgetState, WidgetBounds, PluginWidget} from '../shared/plugin-wid
 export type {TaskProgress, TaskSnapshot} from '../shared/plugin-tasks'
 export type {PluginLlmMessage, PluginLlmRequest} from '../shared/plugin-llm'
 export type {
+    CampusVpnCommand, CampusVpnMode, CampusVpnState,
     BrowserOptions, CaptureOptions, CaptureResult, ExternalRequest, SessionResponse,
     CaptureRule, CaptureMethod, CapturedResponse, IdentityProvider, MediaOpenOptions, MediaOpenResult
 } from '../shared/plugin-access'
