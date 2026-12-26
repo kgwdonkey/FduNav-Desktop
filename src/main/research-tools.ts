@@ -220,6 +220,159 @@ export function createResearchToolRunner(context: ResearchToolContext): Research
         campusEnabled = false
     }
 
+    const handlers = {
+        async search_web(input: Fields) {
+            const response = await awaitWithAbort(searchWeb({
+                apiKey: searchApiKey,
+                depth: settings.searchDepth,
+                maxResults: settings.searchMaxResults,
+                maxSnippetChars: settings.searchMaxSnippetChars,
+                timeoutSeconds: settings.searchTimeoutSeconds,
+            }, textArg(input, 'query', true), fetch, signal), signal)
+            checkTime()
+            const results = response.results.map(item => {
+                const existing = sources.find(source => source.source === 'web' && source.url === item.url)
+                const source: ResearchSource = {
+                    ...existing,
+                    id: existing?.id ?? nextSourceId(sources, 'web'),
+                    source: 'web', title: item.title, url: item.url, snippet: item.snippet,
+                    publishedAt: item.publishedAt, truncated: item.truncated,
+                }
+                upsert(source)
+                return {...source, source: 'web' as const}
+            })
+            const payload = {...response, results, remainingResearch: budgetLeft()}
+            while (JSON.stringify(payload).length > maxToolResultChars - 400) {
+                const limit = Math.floor(Math.max(...results.map(item => item.snippet.length)) * 0.8)
+                if (limit < 100) {
+                    if (results.length <= 1) throw new ToolError('budget_exhausted', '网页来源信息超过本轮输出上限。')
+                    results.pop()
+                    payload.notice = response.notice + ' 仅返回前 ' + results.length + ' 条结果。'
+                    continue
+                }
+                for (const item of results) {
+                    if (item.snippet.length <= limit) continue
+                    item.snippet = shortenText(item.snippet, limit)
+                    item.truncated = true
+                }
+            }
+            return payload
+        },
+        async read_web(input: Fields) {
+            const sourceId = textArg(input, 'sourceId', true, 20)
+            const source = sources.find(item => item.id === sourceId && item.source === 'web')
+            if (!source) throw new ResearchError('unknown_source', '来源编号不存在，请先搜索。', 404)
+            const page = await awaitWithAbort(readWebPage(source, settings.httpTimeoutSeconds * 1000, signal), signal)
+            checkTime()
+            const payload = {...page, remainingResearch: budgetLeft()}
+            while (JSON.stringify(payload).length > maxToolResultChars - 400) {
+                if (payload.text.length <= 1) throw new ToolError('budget_exhausted', '网页来源信息超过本轮输出上限。')
+                payload.text = shortenText(payload.text, Math.floor(payload.text.length * 0.8))
+                payload.truncated = true
+            }
+            source.pageRead = true
+            source.pageTruncated = payload.truncated
+            upsert(source)
+            return payload
+        },
+        async search_campus_posts(input: Fields) {
+            const page = await awaitWithAbort(campus.searchPosts(username, textArg(input, 'query', true),
+                typeof input.offset === 'number' ? input.offset : 0,
+                typeof input.limit === 'number' ? input.limit : 20, campusBudget, signal), signal)
+            checkTime()
+            return {
+                ...page,
+                query: textArg(input, 'query', true),
+                results: page.results.map(post => modelSourceView(campusPostSource(post, false))),
+                remainingCampusPages: Math.max(0, campusBudget.maxPages - campusBudget.pages),
+                remainingResearch: budgetLeft(),
+            }
+        },
+        async read_campus_thread(input: Fields) {
+            const page = await awaitWithAbort(campus.readThread(username, input.holeId as number,
+                typeof input.offset === 'number' ? input.offset : 0,
+                typeof input.limit === 'number' ? input.limit : 20, campusBudget, signal), signal)
+            checkTime()
+            return {
+                ...page,
+                results: page.results.map(post => modelSourceView(campusPostSource(post, true))),
+                remainingCampusPages: Math.max(0, campusBudget.maxPages - campusBudget.pages),
+                remainingResearch: budgetLeft(),
+            }
+        },
+        async search_course_reviews(input: Fields) {
+            const page = await awaitWithAbort(campus.searchCourseReviews(username, textArg(input, 'query', true, 200),
+                typeof input.limit === 'number' ? input.limit : 5, campusBudget, signal), signal)
+            checkTime()
+            return {
+                ...page,
+                query: textArg(input, 'query', true, 200),
+                remainingCampusPages: Math.max(0, campusBudget.maxPages - campusBudget.pages),
+                remainingResearch: budgetLeft(),
+            }
+        },
+        async read_course_reviews(input: Fields) {
+            const page = await awaitWithAbort(campus.readCourseReviews(username, input.groupId as number,
+                typeof input.offset === 'number' ? input.offset : 0,
+                typeof input.limit === 'number' ? input.limit : 5, campusBudget, signal), signal)
+            checkTime()
+            const pending: ResearchSource[] = []
+            const reserved = [...sources]
+            for (const item of page.results) {
+                const source = courseReviewSource(item, reserved)
+                pending.push(source)
+                reserved.push(source)
+            }
+            const payload = {
+                ...page, results: pending.map(modelSourceView),
+                remainingCampusPages: Math.max(0, campusBudget.maxPages - campusBudget.pages),
+                remainingResearch: budgetLeft(),
+            }
+            while (JSON.stringify(payload).length > maxToolResultChars - 400) {
+                if (pending.length <= 1) throw new ToolError('budget_exhausted', '单条课评及其课程信息超过本轮输出上限。')
+                pending.pop()
+                payload.results.pop()
+                payload.rawCount = pending.length
+                payload.nextOffset = page.offset + pending.length
+            }
+            checkTime()
+            db.transaction(() => {
+                for (const source of pending) db.saveResearchSource(context.sourceStorageKey ?? username, source)
+            })
+            pending.forEach(remember)
+            return payload
+        },
+        plan_research(input: Fields) {
+            const questions = input.questions as unknown[]
+            if (!Array.isArray(questions) || !questions.length || questions.length > 5 ||
+                questions.some(item => typeof item !== 'string' || !item.trim() || item.length > 500)) {
+                throw new ToolError('invalid_args', 'questions 须为 1–5 条非空字符串。')
+            }
+            const gaps = input.gaps === undefined ? [] : input.gaps
+            if (!Array.isArray(gaps) || gaps.length > 5 || gaps.some(item => typeof item !== 'string' || item.length > 500)) {
+                throw new ToolError('invalid_args', 'gaps 须为最多 5 条字符串。')
+            }
+            const planSources = input.sources === undefined ? [] : input.sources
+            if (!Array.isArray(planSources) || planSources.some(item => item !== 'web' && item !== 'campus' && item !== 'danke')) {
+                throw new ToolError('invalid_args', 'sources 只允许 web、campus 或 danke。')
+            }
+            if ((planSources.includes('campus') || planSources.includes('danke')) && !campusEnabled) {
+                throw new ToolError('forbidden', '计划包含未授权的旦挞来源，请调整为公开网页。')
+            }
+            return {
+                skill: 'ask-danta-research',
+                plan: {
+                    questions: questions.map(item => (item as string).trim()),
+                    gaps: (gaps as string[]).map(item => item.trim()),
+                    nextAction: input.nextAction,
+                    sources: planSources,
+                },
+                remainingCampusPages: Math.max(0, campusBudget.maxPages - campusBudget.pages),
+                remainingResearch: budgetLeft(),
+            }
+        },
+    } satisfies Record<ResearchToolName, (input: Fields) => unknown>
+
     return {
         campusAllowed: () => campusEnabled,
         warnings: () => notices,
@@ -251,154 +404,7 @@ export function createResearchToolRunner(context: ResearchToolContext): Research
                 throw new ToolError('forbidden', '本轮没有可用的网页检索，请先配置 Tavily 或改用已有资料。')
             }
             try {
-                if (toolName === 'search_web') {
-                    const response = await awaitWithAbort(searchWeb({
-                        apiKey: searchApiKey,
-                        depth: settings.searchDepth,
-                        maxResults: settings.searchMaxResults,
-                        maxSnippetChars: settings.searchMaxSnippetChars,
-                        timeoutSeconds: settings.searchTimeoutSeconds,
-                    }, textArg(input, 'query', true), fetch, signal), signal)
-                    checkTime()
-                    const results = response.results.map(item => {
-                        const existing = sources.find(source => source.source === 'web' && source.url === item.url)
-                        const source: ResearchSource = {
-                            ...existing,
-                            id: existing?.id ?? nextSourceId(sources, 'web'),
-                            source: 'web', title: item.title, url: item.url, snippet: item.snippet,
-                            publishedAt: item.publishedAt, truncated: item.truncated,
-                        }
-                        upsert(source)
-                        return {...source, source: 'web' as const}
-                    })
-                    const payload = {...response, results, remainingResearch: budgetLeft()}
-                    while (JSON.stringify(payload).length > maxToolResultChars - 400) {
-                        const limit = Math.floor(Math.max(...results.map(item => item.snippet.length)) * 0.8)
-                        if (limit < 100) {
-                            if (results.length <= 1) throw new ToolError('budget_exhausted', '网页来源信息超过本轮输出上限。')
-                            results.pop()
-                            payload.notice = response.notice + ' 仅返回前 ' + results.length + ' 条结果。'
-                            continue
-                        }
-                        for (const item of results) {
-                            if (item.snippet.length <= limit) continue
-                            item.snippet = shortenText(item.snippet, limit)
-                            item.truncated = true
-                        }
-                    }
-                    return payload
-                }
-                if (toolName === 'read_web') {
-                    const sourceId = textArg(input, 'sourceId', true, 20)
-                    const source = sources.find(item => item.id === sourceId && item.source === 'web')
-                    if (!source) throw new ResearchError('unknown_source', '来源编号不存在，请先搜索。', 404)
-                    const page = await awaitWithAbort(readWebPage(source, settings.httpTimeoutSeconds * 1000, signal), signal)
-                    checkTime()
-                    const payload = {...page, remainingResearch: budgetLeft()}
-                    while (JSON.stringify(payload).length > maxToolResultChars - 400) {
-                        if (payload.text.length <= 1) throw new ToolError('budget_exhausted', '网页来源信息超过本轮输出上限。')
-                        payload.text = shortenText(payload.text, Math.floor(payload.text.length * 0.8))
-                        payload.truncated = true
-                    }
-                    source.pageRead = true
-                    source.pageTruncated = payload.truncated
-                    upsert(source)
-                    return payload
-                }
-                if (toolName === 'search_campus_posts') {
-                    const page = await awaitWithAbort(campus.searchPosts(username, textArg(input, 'query', true),
-                        typeof input.offset === 'number' ? input.offset : 0,
-                        typeof input.limit === 'number' ? input.limit : 20, campusBudget, signal), signal)
-                    checkTime()
-                    return {
-                        ...page,
-                        query: textArg(input, 'query', true),
-                        results: page.results.map(post => modelSourceView(campusPostSource(post, false))),
-                        remainingCampusPages: Math.max(0, campusBudget.maxPages - campusBudget.pages),
-                        remainingResearch: budgetLeft(),
-                    }
-                }
-                if (toolName === 'read_campus_thread') {
-                    const page = await awaitWithAbort(campus.readThread(username, input.holeId as number,
-                        typeof input.offset === 'number' ? input.offset : 0,
-                        typeof input.limit === 'number' ? input.limit : 20, campusBudget, signal), signal)
-                    checkTime()
-                    return {
-                        ...page,
-                        results: page.results.map(post => modelSourceView(campusPostSource(post, true))),
-                        remainingCampusPages: Math.max(0, campusBudget.maxPages - campusBudget.pages),
-                        remainingResearch: budgetLeft(),
-                    }
-                }
-                if (toolName === 'search_course_reviews') {
-                    const page = await awaitWithAbort(campus.searchCourseReviews(username, textArg(input, 'query', true, 200),
-                        typeof input.limit === 'number' ? input.limit : 5, campusBudget, signal), signal)
-                    checkTime()
-                    return {
-                        ...page,
-                        query: textArg(input, 'query', true, 200),
-                        remainingCampusPages: Math.max(0, campusBudget.maxPages - campusBudget.pages),
-                        remainingResearch: budgetLeft(),
-                    }
-                }
-                if (toolName === 'read_course_reviews') {
-                    const page = await awaitWithAbort(campus.readCourseReviews(username, input.groupId as number,
-                        typeof input.offset === 'number' ? input.offset : 0,
-                        typeof input.limit === 'number' ? input.limit : 5, campusBudget, signal), signal)
-                    checkTime()
-                    const pending: ResearchSource[] = []
-                    const reserved = [...sources]
-                    for (const item of page.results) {
-                        const source = courseReviewSource(item, reserved)
-                        pending.push(source)
-                        reserved.push(source)
-                    }
-                    const payload = {
-                        ...page, results: pending.map(modelSourceView),
-                        remainingCampusPages: Math.max(0, campusBudget.maxPages - campusBudget.pages),
-                        remainingResearch: budgetLeft(),
-                    }
-                    while (JSON.stringify(payload).length > maxToolResultChars - 400) {
-                        if (pending.length <= 1) throw new ToolError('budget_exhausted', '单条课评及其课程信息超过本轮输出上限。')
-                        pending.pop()
-                        payload.results.pop()
-                        payload.rawCount = pending.length
-                        payload.nextOffset = page.offset + pending.length
-                    }
-                    checkTime()
-                    db.transaction(() => {
-                        for (const source of pending) db.saveResearchSource(context.sourceStorageKey ?? username, source)
-                    })
-                    pending.forEach(remember)
-                    return payload
-                }
-                const questions = input.questions as unknown[]
-                if (!Array.isArray(questions) || !questions.length || questions.length > 5 ||
-                    questions.some(item => typeof item !== 'string' || !item.trim() || item.length > 500)) {
-                    throw new ToolError('invalid_args', 'questions 须为 1–5 条非空字符串。')
-                }
-                const gaps = input.gaps === undefined ? [] : input.gaps
-                if (!Array.isArray(gaps) || gaps.length > 5 || gaps.some(item => typeof item !== 'string' || item.length > 500)) {
-                    throw new ToolError('invalid_args', 'gaps 须为最多 5 条字符串。')
-                }
-                const planSources = input.sources === undefined ? [] : input.sources
-                if (!Array.isArray(planSources) || planSources.some(item => item !== 'web' && item !== 'campus' && item !== 'danke')) {
-                    throw new ToolError('invalid_args', 'sources 只允许 web、campus 或 danke。')
-                }
-                if ((planSources.includes('campus') || planSources.includes('danke')) && !campusEnabled) {
-                    throw new ToolError('forbidden', '计划包含未授权的旦挞来源，请调整为公开网页。')
-                }
-                return {
-                    skill: 'ask-danta-research',
-                    plan: {
-                        questions: questions.map(item => (item as string).trim()),
-                        gaps: (gaps as string[]).map(item => item.trim()),
-                        nextAction: input.nextAction,
-                        sources: planSources,
-                    },
-                    remainingCampusPages: Math.max(0, campusBudget.maxPages - campusBudget.pages),
-                    remainingResearch: budgetLeft(),
-                }
+                return await handlers[toolName](input)
             } catch (error) {
                 checkTime()
                 if (error instanceof ResearchError && campusAuthCodes.has(error.code)) {
